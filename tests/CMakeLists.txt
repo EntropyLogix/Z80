@@ -28,6 +28,9 @@ target_link_libraries(zex-tests PRIVATE nlohmann_json::nlohmann_json)
 add_executable(CPU_test CPU_test.cpp)
 add_test(NAME CPU_test COMMAND CPU_test)
 
+add_executable(BusCycle_test BusCycle_test.cpp)
+add_test(NAME BusCycle_test COMMAND BusCycle_test)
+
 set_source_files_properties(../tools/Z80Asm.cpp PROPERTIES COMPILE_DEFINITIONS Z80ASM_TEST_BUILD)
 add_executable(Assembler_test Assembler_test.cpp ../tools/Z80Asm.cpp)
 add_test(NAME Assembler_test COMMAND Assembler_test)

@@ -14,6 +14,7 @@ fi
 "$SCRIPT_DIR/build/tests/Assembler_test"
 "$SCRIPT_DIR/build/tests/Decoder_test"
 "$SCRIPT_DIR/build/tests/CPU_test"
+"$SCRIPT_DIR/build/tests/BusCycle_test"
 
 if [ "$1" = "--coverage" ]; then
     if command -v lcov >/dev/null 2>&1; then

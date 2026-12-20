@@ -153,9 +153,34 @@ Responsible for all communication with memory and I/O ports.
 | `uint8_t read(uint16_t address)` | Reads a single byte from the 16-bit memory address space. This can have side effects (e.g., handling memory-mapped I/O). |
 | `void write(uint16_t address, uint8_t value)` | Writes a single byte to the 16-bit memory address space. |
 | `uint8_t peek(uint16_t address) const` | Reads a single byte from memory without any side effects. This is primarily used by tools like the disassembler (`Z80::Decoder`). |
-| `uint8_t in(uint16_t port)` | Reads a single byte from the 16-bit I/O port address space. |
-| `void out(uint16_t port, uint8_t value)` | Writes a single byte to the 16-bit I/O port address space. |
+| `uint8_t in(uint16_t port)` | Reads a single byte from the 16-bit I/O port address space. Sampled in the last T-state (T4) of the 4-T-state I/O cycle, after any T1–T4 wait/delay ticks added by `before_bus_cycle` / `before_io_tstate`. |
+| `void out(uint16_t port, uint8_t value)` | Writes a single byte to the 16-bit I/O port address space. Called at the end of the 4-T-state I/O cycle, after all 4 T-states and any delay ticks complete. |
 | `void reset()` | Resets the bus state (e.g., clears RAM, resets connected devices). |
+
+**Optional Bus-Cycle Notification Hooks (compile-time detected, zero overhead when omitted):**
+
+A custom `TBus` may optionally implement either or both of the following methods. Detection uses `std::void_t` and `if constexpr`, so buses without them incur no runtime cost and compile unchanged:
+
+```cpp
+enum class BusCycle : uint8_t {
+    OpcodeFetch,  // M1 opcode fetch (4 T-states; notified at T1, before read)
+    MemoryRead,   // Memory read (3 T-states; notified at T1, before read)
+    MemoryWrite,  // Memory write (3 T-states; notified at T1, before write)
+    IORead,       // I/O read (4 T-states; notified at T1)
+    IOWrite,      // I/O write (4 T-states; notified at T1)
+    Internal      // Single internal T-state with the active bus address (e.g. IR, PC+k, HL, DE, BC, SP, IX/IY+d)
+};
+```
+
+| Optional Method | Description |
+| :--- | :--- |
+| `void before_bus_cycle(Z80::BusCycle cycle, uint16_t address)` | Called at the start of every bus cycle (T1 for `OpcodeFetch`, `MemoryRead`, `MemoryWrite`, `IORead`, `IOWrite`, and before each `Internal` T-state). `address` is the address currently on the bus. The bus may call `cpu->add_ticks(delay)` to insert wait/delay T-states before the cycle proceeds. |
+| `void before_io_tstate(uint16_t port, uint8_t tstate)` | Called before each of the 4 T-states (`tstate` = `0, 1, 2, 3`) of an `IORead` or `IOWrite` cycle (with `tstate == 0` right after `before_bus_cycle` at T1). The bus may call `cpu->add_ticks(delay)` to insert per-T-state delays matching patterns such as `N:1, C:3`, `N:4`, `C:1, C:3`, or `C:1, C:1, C:1, C:1`. When implementing both hooks, handle I/O delays in `before_io_tstate` (and ignore `IORead`/`IOWrite` for delay purposes in `before_bus_cycle`) to avoid applying T1 delays twice. |
+
+**HALT and Interrupt Cycle Behavior:**
+
+*   While halted, both `run()` and `step()` advance in 4-T-state steps, issuing an `OpcodeFetch` notification at `PC` (the byte following `HALT`, without incrementing `PC`) and incrementing the lower 7 bits of `R` (preserving bit 7) on each step. As a result, `run()` and `step()` observe interrupts on the exact same T-state.
+*   Interrupt acceptance runs an M1 cycle at `PC` (incrementing `R`, preserving bit 7), followed by internal `IR` T-states and stack writes (total 11 T-states for `NMI`, 13 for `IM 0`/`IM 1`, 19 for `IM 2` including the vector table read).
 
 **Default Implementation (`Z80::StandardBus`):**
 Provides a simple 64KB RAM space (`std::vector<uint8_t>`). `read`/`write` operations access this internal RAM, `in` operations always return `0xFF`, and `out` operations do nothing. This is useful for basic testing.

@@ -36,6 +36,31 @@ class StandardBus;
 class StandardEvents;
 class StandardDebugger;
 
+enum class BusCycle : uint8_t {
+    OpcodeFetch,
+    MemoryRead,
+    MemoryWrite,
+    IORead,
+    IOWrite,
+    Internal
+};
+
+namespace detail {
+template <typename T, typename = void>
+struct has_before_bus_cycle : std::false_type {};
+template <typename T>
+struct has_before_bus_cycle<
+    T, std::void_t<decltype(std::declval<T&>().before_bus_cycle(std::declval<BusCycle>(), std::declval<uint16_t>()))>>
+    : std::true_type {};
+
+template <typename T, typename = void>
+struct has_before_io_tstate : std::false_type {};
+template <typename T>
+struct has_before_io_tstate<
+    T, std::void_t<decltype(std::declval<T&>().before_io_tstate(std::declval<uint16_t>(), std::declval<uint8_t>()))>>
+    : std::true_type {};
+} // namespace detail
+
 class ICPU {
 public:
     virtual ~ICPU() = default;
@@ -815,8 +840,56 @@ private:
 #endif // Z80_DEBUGGER_OPCODES
 
     // Internal memory access helpers
+    uint16_t get_IR() const {
+        return (static_cast<uint16_t>(get_I()) << 8) | get_R();
+    }
+    void internal_ticks_impl(uint16_t address, int count) {
+        m_address_bus = address;
+        for (int i = 0; i < count; ++i) {
+            m_bus->before_bus_cycle(BusCycle::Internal, address);
+            add_tick();
+        }
+    }
+    template <int Count>
+    void internal_ticks_const(uint16_t address) {
+        if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+            internal_ticks_impl(address, Count);
+        } else {
+            if constexpr (Count == 1)
+                add_tick();
+            else
+                add_ticks(Count);
+        }
+    }
+    void internal_ticks(uint16_t address, int count) {
+        if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+            internal_ticks_impl(address, count);
+        } else {
+            add_ticks(count);
+        }
+    }
+    template <int Count>
+    void internal_ticks_ir_const() {
+        if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+            internal_ticks_impl(get_IR(), Count);
+        } else {
+            if constexpr (Count == 1)
+                add_tick();
+            else
+                add_ticks(Count);
+        }
+    }
+    void internal_ticks_ir(int count) {
+        if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+            internal_ticks_impl(get_IR(), count);
+        } else {
+            add_ticks(count);
+        }
+    }
     uint8_t read_byte(uint16_t address) {
         m_address_bus = address;
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            m_bus->before_bus_cycle(BusCycle::MemoryRead, address);
         add_tick(); // T1
         add_tick(); // T2
         uint8_t data = m_bus->read(address);
@@ -831,6 +904,8 @@ private:
     }
     void write_byte(uint16_t address, uint8_t value) {
         m_address_bus = address;
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            m_bus->before_bus_cycle(BusCycle::MemoryWrite, address);
         add_tick(); // T1
         m_data_bus = value;
         add_tick(); // T2
@@ -841,9 +916,20 @@ private:
         write_byte(address, value & 0xFF);
         write_byte(address + 1, value >> 8);
     }
-    void push_word(uint16_t value) {
+    void push_word_raw(uint16_t value) {
         set_SP(get_SP() - 1);
-        add_tick();
+        write_byte(get_SP(), value >> 8);
+        set_SP(get_SP() - 1);
+        write_byte(get_SP(), value & 0xFF);
+    }
+    void push_word(uint16_t value) {
+        if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+            internal_ticks_ir_const<1>();
+            set_SP(get_SP() - 1);
+        } else {
+            set_SP(get_SP() - 1);
+            add_tick();
+        }
         write_byte(get_SP(), value >> 8);
         set_SP(get_SP() - 1);
         write_byte(get_SP(), value & 0xFF);
@@ -858,6 +944,8 @@ private:
     uint8_t fetch_next_opcode() {
         uint16_t current_pc = get_PC();
         m_address_bus = current_pc;
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            m_bus->before_bus_cycle(BusCycle::OpcodeFetch, current_pc);
         add_tick(); // T1
         add_tick(); // T2
         uint8_t opcode = m_bus->read(current_pc);
@@ -872,6 +960,16 @@ private:
         add_tick(); // T4
         set_PC(current_pc + 1);
         return opcode;
+    }
+    void fetch_halt_nop() {
+        uint16_t current_pc = get_PC();
+        m_address_bus = current_pc;
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            m_bus->before_bus_cycle(BusCycle::OpcodeFetch, current_pc);
+        add_ticks(2); // T1, T2
+        uint8_t r_val = get_R();
+        set_R(((r_val + 1) & 0x7F) | (r_val & 0x80));
+        add_ticks(2); // T3, T4
     }
     uint8_t fetch_next_byte() {
         uint16_t current_pc = get_PC();
@@ -891,16 +989,46 @@ private:
     // I/O operations
     uint8_t io_read(uint16_t port) {
         m_address_bus = port;
-        uint8_t value = m_bus->in(port);
-        m_data_bus = value;
-        add_ticks(4);
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            m_bus->before_bus_cycle(BusCycle::IORead, port);
+        uint8_t value;
+        if constexpr (detail::has_before_io_tstate<TBus>::value) {
+            m_bus->before_io_tstate(port, 0);
+            add_tick(); // T1
+            m_bus->before_io_tstate(port, 1);
+            add_tick(); // T2
+            m_bus->before_io_tstate(port, 2);
+            add_tick(); // T3 (TW)
+            m_bus->before_io_tstate(port, 3);
+            value = m_bus->in(port);
+            m_data_bus = value;
+            add_tick(); // T4
+        } else {
+            add_ticks(3); // T1, T2, T3 (TW)
+            value = m_bus->in(port);
+            m_data_bus = value;
+            add_tick(); // T4
+        }
         return value;
     }
     void io_write(uint16_t port, uint8_t value) {
         m_address_bus = port;
         m_data_bus = value;
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            m_bus->before_bus_cycle(BusCycle::IOWrite, port);
+        if constexpr (detail::has_before_io_tstate<TBus>::value) {
+            m_bus->before_io_tstate(port, 0);
+            add_tick(); // T1
+            m_bus->before_io_tstate(port, 1);
+            add_tick(); // T2
+            m_bus->before_io_tstate(port, 2);
+            add_tick(); // T3 (TW)
+            m_bus->before_io_tstate(port, 3);
+            add_tick(); // T4
+        } else {
+            add_ticks(4);
+        }
         m_bus->out(port, value);
-        add_ticks(4);
     }
     // Parity bits
     bool parity_table[256];
@@ -975,7 +1103,10 @@ private:
             int8_t offset = (int8_t)fetch_next_byte();
             uint16_t address = get_indexed_HL() + offset;
             set_WZ(address);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 5);
+            else
+                add_ticks(5);
             return address;
         }
     }
@@ -1330,13 +1461,21 @@ private:
         if constexpr (!std::is_same_v<TDebugger, StandardDebugger>)
             m_debugger->before_NMI();
         set_halted(false);
+        uint16_t pc = get_PC();
+        m_address_bus = pc;
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            m_bus->before_bus_cycle(BusCycle::OpcodeFetch, pc);
+        add_ticks(2); // T1, T2
+        uint8_t r_val = get_R();
+        set_R(((r_val + 1) & 0x7F) | (r_val & 0x80));
+        add_ticks(2); // T3, T4
+        internal_ticks_ir(1);
         set_IFF2(get_IFF1());
         set_IFF1(false);
-        push_word(get_PC());
+        push_word_raw(pc);
         set_WZ(0x0066);
         set_PC(0x0066);
         set_NMI_pending(false);
-        add_ticks(4);
         if constexpr (!std::is_same_v<TDebugger, StandardDebugger>)
             m_debugger->after_NMI();
     }
@@ -1344,13 +1483,21 @@ private:
         if constexpr (!std::is_same_v<TDebugger, StandardDebugger>)
             m_debugger->before_IRQ();
         set_halted(false);
-        add_ticks(2); // Two wait states during interrupt acknowledge cycle
+        uint16_t pc = get_PC();
+        m_address_bus = pc;
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            m_bus->before_bus_cycle(BusCycle::OpcodeFetch, pc);
+        add_ticks(2); // T1, T2
+        uint8_t r_val = get_R();
+        set_R(((r_val + 1) & 0x7F) | (r_val & 0x80));
+        add_ticks(2); // T3, T4
+        internal_ticks_ir(2); // Two wait states during interrupt acknowledge cycle
         set_IFF2(get_IFF1());
         set_IFF1(false);
-        push_word(get_PC());
         switch (get_IRQ_mode()) {
         case 0: {
-            add_ticks(4); // Internal operations for RST
+            internal_ticks_ir(1); // Internal operation for RST
+            push_word_raw(pc);
             uint8_t opcode = get_IRQ_data();
             switch (opcode) {
             case 0xC7:
@@ -1389,15 +1536,17 @@ private:
             break;
         }
         case 1: {
-            add_ticks(4); // Internal operations for RST 38H
+            internal_ticks_ir(1); // Internal operation for RST 38H
+            push_word_raw(pc);
             set_WZ(0x0038);
             set_PC(0x0038);
             break;
         }
         case 2: {
+            internal_ticks_ir(1); // Internal operation before stack push
+            push_word_raw(pc);
             uint16_t vector_address = ((uint16_t)get_I() << 8) | get_IRQ_data();
             uint16_t handler_address = read_word(vector_address);
-            add_ticks(4); // Internal operations
             set_WZ(handler_address);
             set_PC(handler_address);
             break;
@@ -1475,7 +1624,7 @@ private:
         case 1: {
             if (target_reg == 6) {
                 bit_8bit(bit, value, true);
-                add_tick();
+                internal_ticks_const<1>(flags_source);
             } else
                 bit_8bit(bit, value, false);
             return;
@@ -1507,7 +1656,7 @@ private:
             set_L(result);
             break;
         case 6:
-            add_tick();
+            internal_ticks_const<1>(flags_source);
             write_byte(get_HL(), result);
             break;
         case 7:
@@ -1518,7 +1667,10 @@ private:
     void handle_CB_indexed_opcodes(uint16_t index_register, int8_t offset, uint8_t opcode) {
         uint16_t address = index_register + offset;
         set_WZ(address);
-        add_ticks(2); // 2 T-states for address calculation
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 2);
+        else
+            add_ticks(2); // 2 T-states for address calculation
         uint8_t value = read_byte(address);
         uint8_t operation_group = opcode >> 6;
         uint8_t bit = (opcode >> 3) & 0x07;
@@ -1555,7 +1707,7 @@ private:
 
         case 1: {
             bit_8bit(bit, value, true);
-            add_tick();
+            internal_ticks_const<1>(address);
             return;
         }
         case 2:
@@ -1565,7 +1717,7 @@ private:
             result = set_8bit(bit, value);
             break;
         }
-        add_tick(); // 1 T-state for internal operation
+        internal_ticks_const<1>(address); // 1 T-state for internal operation
         write_byte(address, result);
         uint8_t target_reg_code = opcode & 0x07;
         if (target_reg_code != 0x06) {
@@ -1606,7 +1758,7 @@ private:
     }
     void handle_opcode_0x03_INC_BC() {
         set_BC(get_BC() + 1);
-        add_ticks(2);
+        internal_ticks_ir(2);
     }
     void handle_opcode_0x04_INC_B() {
         set_B(inc_8bit(get_B()));
@@ -1635,7 +1787,7 @@ private:
         set_AFp(temp_AF);
     }
     void handle_opcode_0x09_ADD_HL_BC() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_indexed_HL();
         set_WZ(value + 1);
         set_indexed_HL(add_16bit(value, get_BC()));
@@ -1647,7 +1799,7 @@ private:
     }
     void handle_opcode_0x0B_DEC_BC() {
         set_BC(get_BC() - 1);
-        add_ticks(2);
+        internal_ticks_ir(2);
     }
     void handle_opcode_0x0C_INC_C() {
         set_C(inc_8bit(get_C()));
@@ -1671,15 +1823,22 @@ private:
         set_F(flags);
     }
     void handle_opcode_0x10_DJNZ_d() {
+        internal_ticks_ir_const<1>();
         int8_t offset = (int8_t)fetch_next_byte();
         uint16_t address = get_PC() + offset;
         uint8_t new_b_value = get_B() - 1;
         set_B(new_b_value);
-        add_tick();
         if (new_b_value != 0) {
-            set_WZ(address);
-            set_PC(address);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+                uint16_t pc_d = static_cast<uint16_t>(get_PC() - 1);
+                set_WZ(address);
+                set_PC(address);
+                internal_ticks_impl(pc_d, 5);
+            } else {
+                set_WZ(address);
+                set_PC(address);
+                add_ticks(5);
+            }
         }
     }
     void handle_opcode_0x11_LD_DE_nn() {
@@ -1692,7 +1851,7 @@ private:
     }
     void handle_opcode_0x13_INC_DE() {
         set_DE(get_DE() + 1);
-        add_ticks(2);
+        internal_ticks_ir(2);
     }
     void handle_opcode_0x14_INC_D() {
         set_D(inc_8bit(get_D()));
@@ -1719,12 +1878,19 @@ private:
     void handle_opcode_0x18_JR_d() {
         int8_t offset = (int8_t)fetch_next_byte();
         uint16_t address = get_PC() + offset;
-        set_WZ(address);
-        set_PC(address);
-        add_ticks(5);
+        if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+            uint16_t pc_d = static_cast<uint16_t>(get_PC() - 1);
+            set_WZ(address);
+            set_PC(address);
+            internal_ticks_impl(pc_d, 5);
+        } else {
+            set_WZ(address);
+            set_PC(address);
+            add_ticks(5);
+        }
     }
     void handle_opcode_0x19_ADD_HL_DE() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_indexed_HL();
         set_WZ(value + 1);
         set_indexed_HL(add_16bit(value, get_DE()));
@@ -1736,7 +1902,7 @@ private:
     }
     void handle_opcode_0x1B_DEC_DE() {
         set_DE(get_DE() - 1);
-        add_ticks(2);
+        internal_ticks_ir(2);
     }
     void handle_opcode_0x1C_INC_E() {
         set_E(inc_8bit(get_E()));
@@ -1764,9 +1930,16 @@ private:
         int8_t offset = (int8_t)fetch_next_byte();
         uint16_t address = get_PC() + offset;
         if (!get_F().is_set(Flags::Z)) {
-            set_PC(address);
-            set_WZ(address);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+                uint16_t pc_d = static_cast<uint16_t>(get_PC() - 1);
+                set_PC(address);
+                set_WZ(address);
+                internal_ticks_impl(pc_d, 5);
+            } else {
+                set_PC(address);
+                set_WZ(address);
+                add_ticks(5);
+            }
         }
     }
     void handle_opcode_0x21_LD_HL_nn() {
@@ -1779,7 +1952,7 @@ private:
     }
     void handle_opcode_0x23_INC_HL() {
         set_indexed_HL(get_indexed_HL() + 1);
-        add_ticks(2);
+        internal_ticks_ir(2);
     }
     void handle_opcode_0x24_INC_H() {
         set_indexed_H(inc_8bit(get_indexed_H()));
@@ -1826,13 +1999,20 @@ private:
         int8_t offset = (int8_t)fetch_next_byte();
         uint16_t address = get_PC() + offset;
         if (get_F().is_set(Flags::Z)) {
-            set_PC(address);
-            set_WZ(address);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+                uint16_t pc_d = static_cast<uint16_t>(get_PC() - 1);
+                set_PC(address);
+                set_WZ(address);
+                internal_ticks_impl(pc_d, 5);
+            } else {
+                set_PC(address);
+                set_WZ(address);
+                add_ticks(5);
+            }
         }
     }
     void handle_opcode_0x29_ADD_HL_HL() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_indexed_HL();
         set_WZ(value + 1);
         set_indexed_HL(add_16bit(value, value));
@@ -1844,7 +2024,7 @@ private:
     }
     void handle_opcode_0x2B_DEC_HL() {
         set_indexed_HL(get_indexed_HL() - 1);
-        add_ticks(2);
+        internal_ticks_ir(2);
     }
     void handle_opcode_0x2C_INC_L() {
         set_indexed_L(inc_8bit(get_indexed_L()));
@@ -1868,9 +2048,16 @@ private:
         int8_t offset = (int8_t)fetch_next_byte();
         uint16_t address = get_PC() + offset;
         if (!get_F().is_set(Flags::C)) {
-            set_PC(address);
-            set_WZ(address);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+                uint16_t pc_d = static_cast<uint16_t>(get_PC() - 1);
+                set_PC(address);
+                set_WZ(address);
+                internal_ticks_impl(pc_d, 5);
+            } else {
+                set_PC(address);
+                set_WZ(address);
+                add_ticks(5);
+            }
         }
     }
     void handle_opcode_0x31_LD_SP_nn() {
@@ -1883,18 +2070,18 @@ private:
     }
     void handle_opcode_0x33_INC_SP() {
         set_SP(get_SP() + 1);
-        add_ticks(2);
+        internal_ticks_ir(2);
     }
     void handle_opcode_0x34_INC_HL_ptr() {
         uint16_t address = get_indexed_address();
         uint8_t value = read_byte(address);
-        add_tick();
+        internal_ticks_const<1>(address);
         write_byte(address, inc_8bit(value));
     }
     void handle_opcode_0x35_DEC_HL_ptr() {
         uint16_t address = get_indexed_address();
         uint8_t value = read_byte(address);
-        add_tick();
+        internal_ticks_const<1>(address);
         write_byte(address, dec_8bit(value));
     }
     void handle_opcode_0x36_LD_HL_ptr_n() {
@@ -1905,8 +2092,11 @@ private:
             int8_t offset = (int8_t)fetch_next_byte();
             uint16_t address = (get_index_mode() == IndexMode::IX ? get_IX() : get_IY()) + offset;
             set_WZ(address);
-            add_ticks(2);
             uint8_t value = fetch_next_byte();
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 2);
+            else
+                add_ticks(2);
             write_byte(address, value);
         }
     }
@@ -1925,13 +2115,20 @@ private:
         int8_t offset = (int8_t)fetch_next_byte();
         uint16_t address = get_PC() + offset;
         if (get_F().is_set(Flags::C)) {
-            set_PC(address);
-            set_WZ(address);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+                uint16_t pc_d = static_cast<uint16_t>(get_PC() - 1);
+                set_PC(address);
+                set_WZ(address);
+                internal_ticks_impl(pc_d, 5);
+            } else {
+                set_PC(address);
+                set_WZ(address);
+                add_ticks(5);
+            }
         }
     }
     void handle_opcode_0x39_ADD_HL_SP() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_indexed_HL();
         set_WZ(value + 1);
         set_indexed_HL(add_16bit(value, get_SP()));
@@ -1943,7 +2140,7 @@ private:
     }
     void handle_opcode_0x3B_DEC_SP() {
         set_SP(get_SP() - 1);
-        add_ticks(2);
+        internal_ticks_ir(2);
     }
     void handle_opcode_0x3C_INC_A() {
         set_A(inc_8bit(get_A()));
@@ -2344,7 +2541,7 @@ private:
         cp_8bit(get_A());
     }
     void handle_opcode_0xC0_RET_NZ() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         if (!get_F().is_set(Flags::Z)) {
             uint16_t address = pop_word();
             set_WZ(address);
@@ -2369,7 +2566,11 @@ private:
         uint16_t address = fetch_next_word();
         set_WZ(address);
         if (!get_F().is_set(Flags::Z)) {
-            push_word(get_PC());
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 1);
+            else
+                add_tick();
+            push_word_raw(get_PC());
             set_PC(address);
         }
     }
@@ -2385,7 +2586,7 @@ private:
         set_PC(0x0000);
     }
     void handle_opcode_0xC8_RET_Z() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         if (get_F().is_set(Flags::Z)) {
             uint16_t address = pop_word();
             set_WZ(address);
@@ -2407,14 +2608,22 @@ private:
         uint16_t address = fetch_next_word();
         set_WZ(address);
         if (get_F().is_set(Flags::Z)) {
-            push_word(get_PC());
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 1);
+            else
+                add_tick();
+            push_word_raw(get_PC());
             set_PC(address);
         }
     }
     void handle_opcode_0xCD_CALL_nn() {
         uint16_t address = fetch_next_word();
         set_WZ(address);
-        push_word(get_PC());
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 1);
+        else
+            add_tick();
+        push_word_raw(get_PC());
         set_PC(address);
     }
     void handle_opcode_0xCE_ADC_A_n() {
@@ -2426,7 +2635,7 @@ private:
         set_PC(0x0008);
     }
     void handle_opcode_0xD0_RET_NC() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         if (!get_F().is_set(Flags::C)) {
             uint16_t address = pop_word();
             set_WZ(address);
@@ -2452,7 +2661,11 @@ private:
         uint16_t address = fetch_next_word();
         set_WZ(address);
         if (!get_F().is_set(Flags::C)) {
-            push_word(get_PC());
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 1);
+            else
+                add_tick();
+            push_word_raw(get_PC());
             set_PC(address);
         }
     }
@@ -2468,7 +2681,7 @@ private:
         set_PC(0x0010);
     }
     void handle_opcode_0xD8_RET_C() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         if (get_F().is_set(Flags::C)) {
             uint16_t address = pop_word();
             set_WZ(address);
@@ -2502,7 +2715,11 @@ private:
         uint16_t address = fetch_next_word();
         set_WZ(address);
         if (get_F().is_set(Flags::C)) {
-            push_word(get_PC());
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 1);
+            else
+                add_tick();
+            push_word_raw(get_PC());
             set_PC(address);
         }
     }
@@ -2515,7 +2732,7 @@ private:
         set_PC(0x0018);
     }
     void handle_opcode_0xE0_RET_PO() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         if (!get_F().is_set(Flags::PV)) {
             uint16_t address = pop_word();
             set_WZ(address);
@@ -2532,18 +2749,25 @@ private:
             set_PC(address);
     }
     void handle_opcode_0xE3_EX_SP_ptr_HL() {
-        uint16_t from_stack = read_word(get_SP());
-        add_tick(); // 1 T-state for internal operation
+        uint16_t sp = get_SP();
+        uint16_t from_stack = read_word(sp);
+        internal_ticks_const<1>(static_cast<uint16_t>(sp + 1)); // 1 T-state for internal operation
         set_WZ(from_stack);
-        write_word(get_SP(), get_indexed_HL());
+        uint16_t hl_val = get_indexed_HL();
+        write_byte(sp + 1, hl_val >> 8);
+        write_byte(sp, hl_val & 0xFF);
         set_indexed_HL(from_stack);
-        add_ticks(2); // 2 T-states for internal operation
+        internal_ticks(sp, 2); // 2 T-states for internal operation
     }
     void handle_opcode_0xE4_CALL_PO_nn() {
         uint16_t address = fetch_next_word();
         set_WZ(address);
         if (!get_F().is_set(Flags::PV)) {
-            push_word(get_PC());
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 1);
+            else
+                add_tick();
+            push_word_raw(get_PC());
             set_PC(address);
         }
     }
@@ -2559,7 +2783,7 @@ private:
         set_PC(0x0020);
     }
     void handle_opcode_0xE8_RET_PE() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         if (get_F().is_set(Flags::PV)) {
             uint16_t address = pop_word();
             set_WZ(address);
@@ -2584,7 +2808,11 @@ private:
         uint16_t address = fetch_next_word();
         set_WZ(address);
         if (get_F().is_set(Flags::PV)) {
-            push_word(get_PC());
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 1);
+            else
+                add_tick();
+            push_word_raw(get_PC());
             set_PC(address);
         }
     }
@@ -2597,7 +2825,7 @@ private:
         set_PC(0x0028);
     }
     void handle_opcode_0xF0_RET_P() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         if (!get_F().is_set(Flags::S)) {
             uint16_t address = pop_word();
             set_WZ(address);
@@ -2621,7 +2849,11 @@ private:
         uint16_t address = fetch_next_word();
         set_WZ(address);
         if (!get_F().is_set(Flags::S)) {
-            push_word(get_PC());
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 1);
+            else
+                add_tick();
+            push_word_raw(get_PC());
             set_PC(address);
         }
     }
@@ -2637,7 +2869,7 @@ private:
         set_PC(0x0030);
     }
     void handle_opcode_0xF8_RET_M() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         if (get_F().is_set(Flags::S)) {
             uint16_t address = pop_word();
             set_WZ(address);
@@ -2646,7 +2878,7 @@ private:
     }
     void handle_opcode_0xF9_LD_SP_HL() {
         set_SP(get_indexed_HL());
-        add_ticks(2);
+        internal_ticks_ir(2);
     }
     void handle_opcode_0xFA_JP_M_nn() {
         uint16_t address = fetch_next_word();
@@ -2663,7 +2895,11 @@ private:
         uint16_t address = fetch_next_word();
         set_WZ(address);
         if (get_F().is_set(Flags::S)) {
-            push_word(get_PC());
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_PC() - 1), 1);
+            else
+                add_tick();
+            push_word_raw(get_PC());
             set_PC(address);
         }
     }
@@ -2682,7 +2918,7 @@ private:
         out_c_r(get_B());
     }
     void handle_opcode_0xED_0x42_SBC_HL_BC() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_HL();
         set_WZ(value + 1);
         set_HL(sbc_16bit(value, get_BC()));
@@ -3032,7 +3268,7 @@ private:
         handle_IM_0();
     }
     void handle_opcode_0xED_0x47_LD_I_A() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         set_I(get_A());
     }
     void handle_opcode_0xED_0x48_IN_C_C_ptr() {
@@ -3042,7 +3278,7 @@ private:
         out_c_r(get_C());
     }
     void handle_opcode_0xED_0x4A_ADC_HL_BC() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_HL();
         set_WZ(value + 1);
         set_HL(adc_16bit(value, get_BC()));
@@ -3060,7 +3296,7 @@ private:
         set_PC(address);
     }
     void handle_opcode_0xED_0x4F_LD_R_A() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         set_R(get_A());
     }
     void handle_opcode_0xED_0x50_IN_D_C_ptr() {
@@ -3070,7 +3306,7 @@ private:
         out_c_r(get_D());
     }
     void handle_opcode_0xED_0x52_SBC_HL_DE() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_HL();
         set_WZ(value + 1);
         set_HL(sbc_16bit(value, get_DE()));
@@ -3090,7 +3326,7 @@ private:
         handle_IM_1();
     }
     void handle_opcode_0xED_0x57_LD_A_I() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         uint8_t i_value = get_I();
         set_A(i_value);
         Flags flags(get_F() & Flags::C);
@@ -3109,7 +3345,7 @@ private:
         out_c_r(get_E());
     }
     void handle_opcode_0xED_0x5A_ADC_HL_DE() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_HL();
         set_WZ(value + 1);
         set_HL(adc_16bit(value, get_DE()));
@@ -3129,7 +3365,7 @@ private:
         handle_IM_2();
     }
     void handle_opcode_0xED_0x5F_LD_A_R() {
-        add_tick();
+        internal_ticks_ir_const<1>();
         uint8_t r_value = get_R();
         set_A(r_value);
         Flags flags(get_F() & Flags::C);
@@ -3148,7 +3384,7 @@ private:
         out_c_r(get_H());
     }
     void handle_opcode_0xED_0x62_SBC_HL_HL() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_HL();
         set_WZ(value + 1);
         set_HL(sbc_16bit(value, value));
@@ -3165,7 +3401,7 @@ private:
         uint8_t new_a = (a_val & 0xF0) | (mem_val & 0x0F);
         uint8_t new_mem = (mem_val >> 4) | ((a_val & 0x0F) << 4);
         set_A(new_a);
-        add_ticks(4);
+        internal_ticks(address, 4);
         write_byte(address, new_mem);
         set_WZ(address + 1);
         Flags flags(get_F() & Flags::C);
@@ -3184,7 +3420,7 @@ private:
         out_c_r(get_L());
     }
     void handle_opcode_0xED_0x6A_ADC_HL_HL() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_HL();
         set_WZ(value + 1);
         set_HL(adc_16bit(value, value));
@@ -3201,7 +3437,7 @@ private:
         uint8_t new_a = (a_val & 0xF0) | (mem_val >> 4);
         uint8_t new_mem = (mem_val << 4) | (a_val & 0x0F);
         set_A(new_a);
-        add_ticks(4);
+        internal_ticks(address, 4);
         set_WZ(address + 1);
         write_byte(address, new_mem);
         Flags flags(get_F() & Flags::C);
@@ -3220,7 +3456,7 @@ private:
         out_c_r(0x00);
     }
     void handle_opcode_0xED_0x72_SBC_HL_SP() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_HL();
         set_WZ(value + 1);
         set_HL(sbc_16bit(value, get_SP()));
@@ -3237,7 +3473,7 @@ private:
         out_c_r(get_A());
     }
     void handle_opcode_0xED_0x7A_ADC_HL_SP() {
-        add_ticks(7);
+        internal_ticks_ir(7);
         uint16_t value = get_HL();
         set_WZ(value + 1);
         set_HL(adc_16bit(value, get_SP()));
@@ -3248,12 +3484,13 @@ private:
         set_WZ(address + 1);
     }
     void handle_opcode_0xED_0xA0_LDI() {
+        uint16_t de = get_DE();
         uint8_t value = read_byte(get_HL());
-        write_byte(get_DE(), value);
+        write_byte(de, value);
         set_HL(get_HL() + 1);
-        set_DE(get_DE() + 1);
+        set_DE(de + 1);
         set_BC(get_BC() - 1);
-        add_ticks(2); // 2 T-states for internal operations
+        internal_ticks(de, 2); // 2 T-states for internal operations
         Flags flags = get_F();
         uint8_t temp = get_A() + value;
         flags.clear(Flags::H | Flags::N)
@@ -3264,14 +3501,15 @@ private:
         set_F(flags);
     }
     void handle_opcode_0xED_0xA1_CPI() {
-        uint8_t value = read_byte(get_HL());
+        uint16_t hl = get_HL();
+        uint8_t value = read_byte(hl);
         uint8_t result = get_A() - value;
         set_WZ(get_WZ() + 1);
         bool half_carry = (get_A() & 0x0F) < (value & 0x0F);
-        set_HL(get_HL() + 1);
+        set_HL(hl + 1);
         set_BC(get_BC() - 1);
         Flags flags = get_F();
-        add_ticks(5); // 5 T-states for internal operations
+        internal_ticks(hl, 5); // 5 T-states for internal operations
         uint8_t temp = get_A() - value - (half_carry ? 1 : 0);
         flags.set(Flags::N)
             .update(Flags::S, (result & 0x80) != 0)
@@ -3283,11 +3521,11 @@ private:
         set_F(flags);
     }
     void handle_opcode_0xED_0xA2_INI() {
+        internal_ticks_ir_const<1>(); // 1 T-state for internal operation
         uint8_t port_val = io_read(get_BC());
         set_WZ(get_BC() + 1);
         uint8_t new_b = get_B() - 1;
         set_B(new_b);
-        add_tick(); // 1 T-state for wait cycle
         write_byte(get_HL(), port_val);
         set_HL(get_HL() + 1);
 
@@ -3305,7 +3543,7 @@ private:
         set_F(flags);
     }
     void handle_opcode_0xED_0xA3_OUTI() {
-        add_tick(); // 1 T-state for wait cycle
+        internal_ticks_ir_const<1>(); // 1 T-state for internal operation
         uint8_t mem_val = read_byte(get_HL());
         set_HL(get_HL() + 1);
         uint8_t new_b = get_B() - 1;
@@ -3325,12 +3563,13 @@ private:
         set_F(flags);
     }
     void handle_opcode_0xED_0xA8_LDD() {
+        uint16_t de = get_DE();
         uint8_t value = read_byte(get_HL());
-        write_byte(get_DE(), value);
+        write_byte(de, value);
         set_HL(get_HL() - 1);
-        set_DE(get_DE() - 1);
+        set_DE(de - 1);
         set_BC(get_BC() - 1);
-        add_ticks(2); // 2 T-states for internal operations
+        internal_ticks(de, 2); // 2 T-states for internal operations
         Flags flags = get_F();
         uint8_t temp = get_A() + value;
         flags.clear(Flags::H | Flags::N)
@@ -3340,14 +3579,15 @@ private:
         set_F(flags);
     }
     void handle_opcode_0xED_0xA9_CPD() {
-        uint8_t value = read_byte(get_HL());
+        uint16_t hl = get_HL();
+        uint8_t value = read_byte(hl);
         uint8_t result = get_A() - value;
         set_WZ(get_WZ() - 1);
         bool half_carry = (get_A() & 0x0F) < (value & 0x0F);
-        set_HL(get_HL() - 1);
+        set_HL(hl - 1);
         set_BC(get_BC() - 1);
         Flags flags = get_F();
-        add_ticks(5); // 5 T-states for internal operations
+        internal_ticks(hl, 5); // 5 T-states for internal operations
         uint8_t temp = get_A() - value - (half_carry ? 1 : 0);
         flags.set(Flags::N)
             .update(Flags::S, (result & 0x80) != 0)
@@ -3359,7 +3599,7 @@ private:
         set_F(flags);
     }
     void handle_opcode_0xED_0xAA_IND() {
-        add_tick(); // 1 T-state for wait cycle
+        internal_ticks_ir_const<1>(); // 1 T-state for internal operation
         uint8_t port_val = io_read(get_BC());
         set_WZ(get_BC() - 1);
         uint8_t new_b = get_B() - 1;
@@ -3379,13 +3619,13 @@ private:
         set_F(flags);
     }
     void handle_opcode_0xED_0xAB_OUTD() {
+        internal_ticks_ir_const<1>(); // 1 T-state for internal operation
         uint8_t mem_val = read_byte(get_HL());
         uint8_t new_b = get_B() - 1;
         set_B(new_b);
         io_write(get_BC(), mem_val);
         set_WZ(get_BC() - 1);
         set_HL(get_HL() - 1);
-        add_tick();
         uint16_t temp = (uint16_t)get_L() + mem_val;
         bool carry = temp > 0xFF;
         Flags flags(0);
@@ -3405,7 +3645,10 @@ private:
             uint16_t new_pc = get_PC() - 2;
             set_PC(new_pc);
             set_WZ(new_pc + 1);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_DE() - 1), 5);
+            else
+                add_ticks(5);
             Flags flags = get_F();
             flags.update(Flags::X, (new_pc & 0x0800) != 0).update(Flags::Y, (new_pc & 0x2000) != 0);
             set_F(flags);
@@ -3417,7 +3660,10 @@ private:
             uint16_t new_pc = get_PC() - 2;
             set_PC(new_pc);
             set_WZ(new_pc + 1);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_HL() - 1), 5);
+            else
+                add_ticks(5);
             Flags flags = get_F();
             flags.update(Flags::X, (new_pc & 0x0800) != 0).update(Flags::Y, (new_pc & 0x2000) != 0);
             set_F(flags);
@@ -3430,13 +3676,19 @@ private:
             set_PC(new_pc);
             set_WZ(new_pc + 1);
             adjust_flags_after_IO_block();
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_HL() - 1), 5);
+            else
+                add_ticks(5);
         }
     }
     void handle_opcode_0xED_0xB3_OTIR() {
         handle_opcode_0xED_0xA3_OUTI();
         if (get_B() != 0) {
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(get_BC(), 5);
+            else
+                add_ticks(5);
             uint16_t new_pc = get_PC() - 2;
             set_PC(new_pc);
             set_WZ(new_pc + 1);
@@ -3449,7 +3701,10 @@ private:
             uint16_t new_pc = get_PC() - 2;
             set_PC(new_pc);
             set_WZ(new_pc + 1);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_DE() + 1), 5);
+            else
+                add_ticks(5);
             Flags flags = get_F();
             flags.update(Flags::X, (new_pc & 0x0800) != 0).update(Flags::Y, (new_pc & 0x2000) != 0);
             set_F(flags);
@@ -3461,7 +3716,10 @@ private:
             uint16_t new_pc = get_PC() - 2;
             set_PC(new_pc);
             set_WZ(new_pc + 1);
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_HL() + 1), 5);
+            else
+                add_ticks(5);
             Flags flags = get_F();
             flags.update(Flags::X, (new_pc & 0x0800) != 0).update(Flags::Y, (new_pc & 0x2000) != 0);
             set_F(flags);
@@ -3470,7 +3728,10 @@ private:
     void handle_opcode_0xED_0xBA_INDR() {
         handle_opcode_0xED_0xAA_IND();
         if (get_B() != 0) {
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(static_cast<uint16_t>(get_HL() + 1), 5);
+            else
+                add_ticks(5);
             uint16_t new_pc = get_PC() - 2;
             set_PC(new_pc);
             set_WZ(new_pc + 1);
@@ -3480,7 +3741,10 @@ private:
     void handle_opcode_0xED_0xBB_OTDR() {
         handle_opcode_0xED_0xAB_OUTD();
         if (get_B() != 0) {
-            add_ticks(5);
+            if constexpr (detail::has_before_bus_cycle<TBus>::value)
+                internal_ticks_impl(get_BC(), 5);
+            else
+                add_ticks(5);
             uint16_t new_pc = get_PC() - 2;
             set_PC(new_pc);
             set_WZ(new_pc + 1);
@@ -3500,10 +3764,7 @@ private:
             else if (is_IRQ_pending())
                 handle_IRQ();
             if (is_halted()) {
-                if constexpr (TMode == OperateMode::SingleStep)
-                    add_ticks(4);
-                else
-                    add_ticks(ticks_limit - get_ticks());
+                fetch_halt_nop();
             } else {
                 if constexpr (!std::is_same_v<TDebugger, StandardDebugger>) {
 #ifdef Z80_DEBUGGER_OPCODES

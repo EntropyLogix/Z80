@@ -1,0 +1,1001 @@
+// Bus cycle notification, contended memory, contended I/O, interrupt, and HALT tests.
+// Expected cycle sequences and timings are taken from:
+// - https://sinclair.wiki.zxnet.co.uk/wiki/Contended_memory (Instruction breakdown, ULA column & Examples)
+// - https://sinclair.wiki.zxnet.co.uk/wiki/Contended_I/O (C/N contention patterns)
+// - Zilog Z80 CPU User Manual / Sean Young's "The Undocumented Z80 Documented" (NMI/IRQ/HALT/R behavior)
+
+#include <Z80/CPU.h>
+#include <algorithm>
+#include <climits>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <tuple>
+#include <vector>
+
+static int tests_passed = 0;
+static int tests_failed = 0;
+
+static void check(bool condition, const std::string& name, const std::string& detail = "") {
+    if (condition) {
+        ++tests_passed;
+    } else {
+        std::cout << "[FAIL] " << name;
+        if (!detail.empty())
+            std::cout << " -- " << detail;
+        std::cout << "\n";
+        ++tests_failed;
+    }
+}
+
+static const char* cycle_name(Z80::BusCycle c) {
+    switch (c) {
+    case Z80::BusCycle::OpcodeFetch: return "M1";
+    case Z80::BusCycle::MemoryRead:  return "RD";
+    case Z80::BusCycle::MemoryWrite: return "WR";
+    case Z80::BusCycle::IORead:      return "IN";
+    case Z80::BusCycle::IOWrite:     return "OUT";
+    case Z80::BusCycle::Internal:    return "INT";
+    }
+    return "?";
+}
+
+struct BusEvent {
+    Z80::BusCycle cycle;
+    uint16_t address;
+    long long tick;
+
+    bool operator==(const BusEvent& other) const {
+        return cycle == other.cycle && address == other.address && tick == other.tick;
+    }
+};
+
+static std::string format_events(const std::vector<BusEvent>& events) {
+    std::ostringstream oss;
+    for (size_t i = 0; i < events.size(); ++i) {
+        if (i) oss << ", ";
+        oss << cycle_name(events[i].cycle) << "@0x" << std::hex << events[i].address
+            << ":" << std::dec << events[i].tick;
+    }
+    return oss.str();
+}
+
+// Recording bus that logs every cycle notification, I/O T-state, and in/out call tick.
+class RecordingBus {
+public:
+    using CpuType = Z80::CPU<RecordingBus>;
+
+    std::vector<uint8_t> ram;
+    std::vector<BusEvent> events;
+    struct IoTickEvent {
+        uint16_t port;
+        uint8_t tstate;
+        long long tick;
+    };
+    std::vector<IoTickEvent> io_ticks;
+    std::vector<std::pair<uint16_t, long long>> in_calls;
+    std::vector<std::tuple<uint16_t, uint8_t, long long>> out_calls;
+    uint8_t in_value = 0x5A;
+
+    bool emulate_48k_contention = false;
+    bool contend_io = false;
+    bool record_io_ticks = false;
+
+    RecordingBus() : ram(0x10000, 0) {}
+
+    template <typename TBus, typename TEvents, typename TDebugger, bool EnableNext>
+    void connect(Z80::CPU<TBus, TEvents, TDebugger, EnableNext>* cpu) {
+        m_cpu = cpu;
+    }
+
+    void reset() {
+        std::fill(ram.begin(), ram.end(), 0);
+        clear_log();
+    }
+
+    void clear_log() {
+        events.clear();
+        io_ticks.clear();
+        in_calls.clear();
+        out_calls.clear();
+    }
+
+    uint8_t read(uint16_t address) { return ram[address]; }
+    void write(uint16_t address, uint8_t value) { ram[address] = value; }
+    uint8_t peek(uint16_t address) const { return ram[address]; }
+    void poke(uint16_t address, uint8_t value) { ram[address] = value; }
+
+    uint8_t in(uint16_t port) {
+        in_calls.push_back({port, m_cpu->get_ticks()});
+        return in_value;
+    }
+
+    void out(uint16_t port, uint8_t value) {
+        out_calls.push_back({port, value, m_cpu->get_ticks()});
+    }
+
+    void before_bus_cycle(Z80::BusCycle cycle, uint16_t address) {
+        events.push_back({cycle, address, m_cpu->get_ticks()});
+        if (emulate_48k_contention && cycle != Z80::BusCycle::IORead && cycle != Z80::BusCycle::IOWrite) {
+            apply_48k_contention(address);
+        }
+    }
+
+    void before_io_tstate(uint16_t port, uint8_t tstate) {
+        if (record_io_ticks)
+            io_ticks.push_back({port, tstate, m_cpu->get_ticks()});
+        if (contend_io) {
+            bool high_contended = (port >= 0x4000 && port < 0x8000);
+            bool low_reset = (port & 0x0001) == 0;
+            if (high_contended) {
+                if (low_reset) {
+                    if (tstate == 0 || tstate == 1) apply_delay(); // C:1, C:3
+                } else {
+                    apply_delay(); // C:1, C:1, C:1, C:1
+                }
+            } else if (low_reset) {
+                if (tstate == 1) apply_delay(); // N:1, C:3
+            }
+            // else N:4
+        }
+    }
+
+private:
+    static int ula_delay_48k(long long tstate) {
+        // https://sinclair.wiki.zxnet.co.uk/wiki/Contended_memory#16K_and_48K
+        if (tstate < 14335) return 0;
+        long long line_offset = tstate - 14335;
+        long long line = line_offset / 224;
+        long long col = line_offset % 224;
+        if (line >= 192 || col >= 128) return 0;
+        int phase = static_cast<int>(col % 8);
+        return (phase < 6) ? (6 - phase) : 0;
+    }
+
+    void apply_delay() {
+        int delay = ula_delay_48k(m_cpu->get_ticks());
+        if (delay > 0) m_cpu->add_ticks(delay);
+    }
+
+    void apply_48k_contention(uint16_t address) {
+        if (address >= 0x4000 && address < 0x8000) {
+            apply_delay();
+        }
+    }
+
+    Z80::ICPU* m_cpu = nullptr;
+};
+
+// Bus with NO notification methods (compile-time compatibility check).
+class LegacyBus {
+public:
+    uint8_t ram[0x10000] = {};
+    template <typename TBus, typename TEvents, typename TDebugger, bool EnableNext>
+    void connect(Z80::CPU<TBus, TEvents, TDebugger, EnableNext>*) {}
+    void reset() { std::memset(ram, 0, sizeof(ram)); }
+    uint8_t read(uint16_t a) { return ram[a]; }
+    void write(uint16_t a, uint8_t v) { ram[a] = v; }
+    uint8_t peek(uint16_t a) const { return ram[a]; }
+    void poke(uint16_t a, uint8_t v) { ram[a] = v; }
+    uint8_t in(uint16_t) { return 0x42; }
+    void out(uint16_t, uint8_t) {}
+};
+
+// Bus with ONLY before_bus_cycle (no before_io_tstate).
+class OnlyCycleBus : public LegacyBus {
+public:
+    Z80::ICPU* cpu = nullptr;
+    int count = 0;
+    template <typename TBus, typename TEvents, typename TDebugger, bool EnableNext>
+    void connect(Z80::CPU<TBus, TEvents, TDebugger, EnableNext>* c) { cpu = c; }
+    void before_bus_cycle(Z80::BusCycle, uint16_t) { ++count; }
+};
+
+// Bus with ONLY before_io_tstate (no before_bus_cycle).
+class OnlyIoTickBus : public LegacyBus {
+public:
+    Z80::ICPU* cpu = nullptr;
+    std::vector<uint8_t> seen;
+    template <typename TBus, typename TEvents, typename TDebugger, bool EnableNext>
+    void connect(Z80::CPU<TBus, TEvents, TDebugger, EnableNext>* c) { cpu = c; }
+    void before_io_tstate(uint16_t, uint8_t tstate) { seen.push_back(tstate); }
+};
+
+// Event helper that raises an IRQ at a specific tick.
+class IrqAtTickEvents {
+public:
+    long long target = LLONG_MAX;
+    uint8_t irq_data = 0xFF;
+    bool fired = false;
+    bool is_nmi = false;
+    Z80::ICPU* m_cpu = nullptr;
+
+    template <typename TBus, typename TEvents, typename TDebugger, bool EnableNext>
+    void connect(const Z80::CPU<TBus, TEvents, TDebugger, EnableNext>* cpu) {
+        m_cpu = const_cast<Z80::CPU<TBus, TEvents, TDebugger, EnableNext>*>(cpu);
+    }
+    void reset() {
+        target = LLONG_MAX;
+        fired = false;
+        is_nmi = false;
+    }
+    long long get_event_limit() const { return fired ? LLONG_MAX : target; }
+    void handle_event(long long) {
+        fired = true;
+        if (is_nmi)
+            m_cpu->request_NMI();
+        else
+            m_cpu->request_interrupt(irq_data);
+    }
+};
+
+using RecCPU = Z80::CPU<RecordingBus>;
+
+struct Spec {
+    Z80::BusCycle cycle;
+    uint16_t addr;
+    int duration;
+};
+
+static std::vector<BusEvent> build_expected(const std::vector<Spec>& specs, long long start_tick = 0) {
+    std::vector<BusEvent> out;
+    long long t = start_tick;
+    for (const auto& s : specs) {
+        out.push_back({s.cycle, s.addr, t});
+        t += s.duration;
+    }
+    return out;
+}
+
+static long long total_duration(const std::vector<Spec>& specs) {
+    long long t = 0;
+    for (const auto& s : specs) t += s.duration;
+    return t;
+}
+
+static void init_cpu(RecCPU& cpu, uint16_t pc, const std::vector<uint8_t>& code,
+                     uint8_t i_reg = 0x55, uint8_t r_reg = 0x10) {
+    cpu.reset();
+    cpu.set_PC(pc);
+    cpu.set_I(i_reg);
+    cpu.set_R(r_reg);
+    cpu.set_SP(0xC000);
+    cpu.set_HL(0x8000);
+    cpu.set_DE(0x9000);
+    cpu.set_BC(0x20FE);
+    cpu.set_IX(0x7000);
+    cpu.set_IY(0x7100);
+    cpu.set_A(0x33);
+    cpu.set_F(0);
+    for (size_t k = 0; k < code.size(); ++k)
+        cpu.get_bus()->ram[static_cast<uint16_t>(pc + k)] = code[k];
+    cpu.get_bus()->clear_log();
+}
+
+static uint16_t ir_after(uint8_t i_reg, uint8_t r_start, int m1_count) {
+    uint8_t r = r_start;
+    for (int k = 0; k < m1_count; ++k)
+        r = static_cast<uint8_t>(((r + 1) & 0x7F) | (r & 0x80));
+    return static_cast<uint16_t>((static_cast<uint16_t>(i_reg) << 8) | r);
+}
+
+static void check_instruction_cycles(const std::string& name,
+                                     const std::vector<uint8_t>& code,
+                                     const std::vector<Spec>& expected_specs,
+                                     std::function<void(RecCPU&)> setup = nullptr,
+                                     uint16_t pc = 0x1000,
+                                     uint8_t i_reg = 0x55,
+                                     uint8_t r_reg = 0x10) {
+    RecCPU cpu;
+    init_cpu(cpu, pc, code, i_reg, r_reg);
+    if (setup) setup(cpu);
+    cpu.get_bus()->clear_log();
+
+    cpu.step();
+
+    auto expected = build_expected(expected_specs);
+    const auto& actual = cpu.get_bus()->events;
+    bool ok = (actual == expected) && (cpu.get_ticks() == total_duration(expected_specs));
+    std::string detail;
+    if (!ok) {
+        std::ostringstream oss;
+        oss << "expected [" << format_events(expected) << "] (" << total_duration(expected_specs)
+            << "T), got [" << format_events(actual) << "] (" << cpu.get_ticks() << "T)";
+        detail = oss.str();
+    }
+    check(ok, name, detail);
+}
+
+static void append_internal(std::vector<Spec>& specs, uint16_t addr, int count) {
+    for (int i = 0; i < count; ++i)
+        specs.push_back({Z80::BusCycle::Internal, addr, 1});
+}
+
+static void test_all_table_groups() {
+    using BC = Z80::BusCycle;
+    const uint16_t PC = 0x1000;
+    const uint8_t I = 0x55, R = 0x10;
+    const uint16_t IR1 = ir_after(I, R, 1);
+    const uint16_t IR2 = ir_after(I, R, 2);
+
+    // 1. pc:4
+    for (auto& p : std::vector<std::pair<std::string, uint8_t>>{
+             {"NOP", 0x00}, {"LD B,C", 0x41}, {"ADD A,B", 0x80}, {"INC B", 0x04},
+             {"EXX", 0xD9}, {"EX AF,AF'", 0x08}, {"EX DE,HL", 0xEB}, {"DAA", 0x27},
+             {"CPL", 0x2F}, {"CCF", 0x3F}, {"SCF", 0x37}, {"DI", 0xF3}, {"EI", 0xFB},
+             {"RLA", 0x17}, {"RRA", 0x1F}, {"RLCA", 0x07}, {"RRCA", 0x0F}, {"JP (HL)", 0xE9}}) {
+        check_instruction_cycles("group pc:4 " + p.first, {p.second}, {{BC::OpcodeFetch, PC, 4}});
+    }
+    // Prefixed DD/FD on non-HL opcode and JP (IX/IY)
+    check_instruction_cycles("DD NOP", {0xDD, 0x00}, {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}});
+    check_instruction_cycles("FD JP (IY)", {0xFD, 0xE9}, {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}});
+
+    // 2. pc:4, pc+1:4
+    for (auto& p : std::vector<std::pair<std::string, std::vector<uint8_t>>>{
+             {"NOPD (ED 77)", {0xED, 0x77}}, {"RLC B", {0xCB, 0x00}}, {"BIT 0,B", {0xCB, 0x40}},
+             {"SET 0,B", {0xCB, 0xC0}}, {"RES 0,B", {0xCB, 0x80}}, {"NEG", {0xED, 0x44}},
+             {"IM 0", {0xED, 0x46}}, {"IM 1", {0xED, 0x56}}, {"IM 2", {0xED, 0x5E}}}) {
+        check_instruction_cycles("group pc:4,pc+1:4 " + p.first, p.second,
+                                 {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}});
+    }
+
+    // 3. pc:4, pc+1:4, ir:1
+    for (auto& p : std::vector<std::pair<std::string, uint8_t>>{
+             {"LD A,I", 0x57}, {"LD A,R", 0x5F}, {"LD I,A", 0x47}, {"LD R,A", 0x4F}}) {
+        check_instruction_cycles("group ir:1 " + p.first, {0xED, p.second},
+                                 {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::Internal, IR2, 1}});
+    }
+
+    // 4. pc:4, ir:1 x2
+    for (auto& p : std::vector<std::pair<std::string, uint8_t>>{
+             {"INC BC", 0x03}, {"DEC BC", 0x0B}, {"INC DE", 0x13}, {"DEC DE", 0x1B},
+             {"INC HL", 0x23}, {"DEC HL", 0x2B}, {"INC SP", 0x33}, {"DEC SP", 0x3B},
+             {"LD SP,HL", 0xF9}}) {
+        check_instruction_cycles("group ir:1x2 " + p.first, {p.second},
+                                 {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1}});
+    }
+    check_instruction_cycles("DD INC IX", {0xDD, 0x23},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::Internal, IR2, 1}, {BC::Internal, IR2, 1}});
+
+    // 5. ADD HL,dd: pc:4, ir:1 x7
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}};
+        append_internal(s, IR1, 7);
+        check_instruction_cycles("ADD HL,BC", {0x09}, s);
+        check_instruction_cycles("ADD HL,SP", {0x39}, s);
+        std::vector<Spec> sdd = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}};
+        append_internal(sdd, IR2, 7);
+        check_instruction_cycles("DD ADD IX,DE", {0xDD, 0x19}, sdd);
+    }
+
+    // 6. ADC/SBC HL,dd: pc:4, pc+1:4, ir:1 x7
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}};
+        append_internal(s, IR2, 7);
+        check_instruction_cycles("ADC HL,BC", {0xED, 0x4A}, s);
+        check_instruction_cycles("SBC HL,DE", {0xED, 0x52}, s);
+        check_instruction_cycles("ADC HL,HL", {0xED, 0x6A}, s);
+        check_instruction_cycles("SBC HL,SP", {0xED, 0x72}, s);
+    }
+
+    // 7. pc:4, pc+1:3
+    check_instruction_cycles("LD B,n", {0x06, 0x12}, {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}});
+    check_instruction_cycles("ADD A,n", {0xC6, 0x34}, {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}});
+
+    // 8. pc:4, ss:3 / hl:3
+    check_instruction_cycles("LD A,(BC)", {0x0A}, {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, 0x20FE, 3}});
+    check_instruction_cycles("LD (DE),A", {0x12}, {{BC::OpcodeFetch, PC, 4}, {BC::MemoryWrite, 0x9000, 3}});
+    check_instruction_cycles("ADD A,(HL)", {0x86}, {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, 0x8000, 3}});
+
+    // 9. LD r,(ii+n) / LD (ii+n),r / alo A,(ii+n)
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::MemoryRead, PC + 2, 3}};
+        append_internal(s, PC + 2, 5);
+        s.push_back({BC::MemoryRead, 0x7005, 3});
+        check_instruction_cycles("LD B,(IX+5)", {0xDD, 0x46, 0x05}, s);
+
+        std::vector<Spec> sw = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::MemoryRead, PC + 2, 3}};
+        append_internal(sw, PC + 2, 5);
+        sw.push_back({BC::MemoryWrite, 0x6FFD, 3}); // 0x7000 + (-3)
+        check_instruction_cycles("LD (IX-3),B", {0xDD, 0x70, 0xFD}, sw);
+
+        std::vector<Spec> sa = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::MemoryRead, PC + 2, 3}};
+        append_internal(sa, PC + 2, 5);
+        sa.push_back({BC::MemoryRead, 0x7102, 3});
+        check_instruction_cycles("ADD A,(IY+2)", {0xFD, 0x86, 0x02}, sa);
+    }
+
+    // 10. BIT b,(HL)
+    check_instruction_cycles("BIT 3,(HL)", {0xCB, 0x5E},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::MemoryRead, 0x8000, 3}, {BC::Internal, 0x8000, 1}});
+
+    // 11. BIT b,(ii+n)
+    check_instruction_cycles("BIT 5,(IX+4)", {0xDD, 0xCB, 0x04, 0x6E},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::Internal, PC + 3, 1}, {BC::Internal, PC + 3, 1},
+                              {BC::MemoryRead, 0x7004, 3}, {BC::Internal, 0x7004, 1}});
+
+    // 12. LD dd,nn / JP nn / JP cc,nn
+    check_instruction_cycles("LD BC,nn", {0x01, 0x34, 0x12},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3}});
+    check_instruction_cycles("JP nn", {0xC3, 0x00, 0x20},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3}});
+    check_instruction_cycles("JP NZ,nn", {0xC2, 0x00, 0x20},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3}});
+
+    // 13. LD (HL),n
+    check_instruction_cycles("LD (HL),n", {0x36, 0x77},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryWrite, 0x8000, 3}});
+
+    // 14. LD (ii+n),n
+    check_instruction_cycles("LD (IX+2),n", {0xDD, 0x36, 0x02, 0x99},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::Internal, PC + 3, 1}, {BC::Internal, PC + 3, 1},
+                              {BC::MemoryWrite, 0x7002, 3}});
+
+    // 15. LD A,(nn) / LD (nn),A
+    check_instruction_cycles("LD A,(nn)", {0x3A, 0x50, 0x81},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                              {BC::MemoryRead, 0x8150, 3}});
+    check_instruction_cycles("LD (nn),A", {0x32, 0x50, 0x81},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                              {BC::MemoryWrite, 0x8150, 3}});
+
+    // 16. LD HL,(nn) / LD (nn),HL (unprefixed + DD/FD)
+    check_instruction_cycles("LD HL,(nn)", {0x2A, 0x50, 0x81},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                              {BC::MemoryRead, 0x8150, 3}, {BC::MemoryRead, 0x8151, 3}});
+    check_instruction_cycles("FD LD (nn),IY", {0xFD, 0x22, 0x50, 0x81},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::MemoryWrite, 0x8150, 3}, {BC::MemoryWrite, 0x8151, 3}});
+
+    // 17. ED LD dd,(nn) / LD (nn),dd
+    check_instruction_cycles("ED LD BC,(nn)", {0xED, 0x4B, 0x50, 0x81},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::MemoryRead, 0x8150, 3}, {BC::MemoryRead, 0x8151, 3}});
+    check_instruction_cycles("ED LD (nn),DE", {0xED, 0x53, 0x50, 0x81},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::MemoryWrite, 0x8150, 3}, {BC::MemoryWrite, 0x8151, 3}});
+
+    // 18. INC/DEC (HL)
+    check_instruction_cycles("INC (HL)", {0x34},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, 0x8000, 3},
+                              {BC::Internal, 0x8000, 1}, {BC::MemoryWrite, 0x8000, 3}});
+    check_instruction_cycles("DEC (HL)", {0x35},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, 0x8000, 3},
+                              {BC::Internal, 0x8000, 1}, {BC::MemoryWrite, 0x8000, 3}});
+
+    // 19. SET/RES/sro (HL)
+    for (auto& p : std::vector<std::pair<std::string, uint8_t>>{
+             {"RLC (HL)", 0x06}, {"RES 1,(HL)", 0x8E}, {"SET 2,(HL)", 0xD6}}) {
+        check_instruction_cycles(p.first, {0xCB, p.second},
+                                 {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                                  {BC::MemoryRead, 0x8000, 3}, {BC::Internal, 0x8000, 1},
+                                  {BC::MemoryWrite, 0x8000, 3}});
+    }
+
+    // 20. INC/DEC (ii+n)
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::MemoryRead, PC + 2, 3}};
+        append_internal(s, PC + 2, 5);
+        s.push_back({BC::MemoryRead, 0x7001, 3});
+        s.push_back({BC::Internal, 0x7001, 1});
+        s.push_back({BC::MemoryWrite, 0x7001, 3});
+        check_instruction_cycles("INC (IX+1)", {0xDD, 0x34, 0x01}, s);
+    }
+
+    // 21. SET/RES/sro (ii+n) incl. undocumented DDCB RLC (IX+d),B
+    for (auto& p : std::vector<std::pair<std::string, uint8_t>>{
+             {"SET 2,(IX+1)", 0xD6}, {"RES 3,(IX+1)", 0x9E}, {"SRL (IX+1)", 0x3E}, {"RLC (IX+1),B", 0x00}}) {
+        check_instruction_cycles(p.first, {0xDD, 0xCB, 0x01, p.second},
+                                 {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                                  {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                                  {BC::Internal, PC + 3, 1}, {BC::Internal, PC + 3, 1},
+                                  {BC::MemoryRead, 0x7001, 3}, {BC::Internal, 0x7001, 1},
+                                  {BC::MemoryWrite, 0x7001, 3}});
+    }
+
+    // 22. POP dd / RET
+    check_instruction_cycles("POP BC", {0xC1},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, 0xC000, 3}, {BC::MemoryRead, 0xC001, 3}});
+    check_instruction_cycles("RET", {0xC9},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, 0xC000, 3}, {BC::MemoryRead, 0xC001, 3}});
+
+    // 23. RETI / RETN
+    check_instruction_cycles("RETI", {0xED, 0x4D},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::MemoryRead, 0xC000, 3}, {BC::MemoryRead, 0xC001, 3}});
+    check_instruction_cycles("RETN", {0xED, 0x45},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::MemoryRead, 0xC000, 3}, {BC::MemoryRead, 0xC001, 3}});
+
+    // 24. RET cc (taken & not taken)
+    check_instruction_cycles("RET NZ (taken)", {0xC0},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1},
+                              {BC::MemoryRead, 0xC000, 3}, {BC::MemoryRead, 0xC001, 3}});
+    check_instruction_cycles("RET Z (not taken)", {0xC8},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1}});
+
+    // 25. PUSH dd / RST n
+    check_instruction_cycles("PUSH BC", {0xC5},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1},
+                              {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3}});
+    check_instruction_cycles("RST 38H", {0xFF},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1},
+                              {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3}});
+    check_instruction_cycles("FD PUSH IY", {0xFD, 0xE5},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::Internal, IR2, 1},
+                              {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3}});
+
+    // 26. CALL nn / CALL cc,nn
+    check_instruction_cycles("CALL nn", {0xCD, 0x00, 0x20},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                              {BC::Internal, PC + 2, 1},
+                              {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3}});
+    check_instruction_cycles("CALL NZ,nn (taken)", {0xC4, 0x00, 0x20},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                              {BC::Internal, PC + 2, 1},
+                              {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3}});
+    check_instruction_cycles("CALL Z,nn (not taken)", {0xCC, 0x00, 0x20},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3}});
+
+    // 27. JR n / JR cc,n
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}};
+        append_internal(s, PC + 1, 5);
+        check_instruction_cycles("JR d", {0x18, 0x05}, s);
+        check_instruction_cycles("JR NZ,d (taken)", {0x20, 0x05}, s);
+        check_instruction_cycles("JR Z,d (not taken)", {0x28, 0x05},
+                                 {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}});
+    }
+
+    // 28. DJNZ n (taken & not taken)
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1}, {BC::MemoryRead, PC + 1, 3}};
+        append_internal(s, PC + 1, 5);
+        check_instruction_cycles("DJNZ (taken)", {0x10, 0x04}, s,
+                                 [](RecCPU& c) { c.set_B(2); });
+        check_instruction_cycles("DJNZ (not taken)", {0x10, 0x04},
+                                 {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1}, {BC::MemoryRead, PC + 1, 3}},
+                                 [](RecCPU& c) { c.set_B(1); });
+    }
+
+    // 29. RLD / RRD
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::MemoryRead, 0x8000, 3}};
+        append_internal(s, 0x8000, 4);
+        s.push_back({BC::MemoryWrite, 0x8000, 3});
+        check_instruction_cycles("RLD", {0xED, 0x6F}, s);
+        check_instruction_cycles("RRD", {0xED, 0x67}, s);
+    }
+
+    // 30. IN A,(n) / OUT (n),A
+    check_instruction_cycles("IN A,(n)", {0xDB, 0xFE},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::IORead, 0x33FE, 4}});
+    check_instruction_cycles("OUT (n),A", {0xD3, 0xFE},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::IOWrite, 0x33FE, 4}});
+
+    // 31. IN r,(C) / OUT (C),r
+    check_instruction_cycles("IN B,(C)", {0xED, 0x40},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::IORead, 0x20FE, 4}});
+    check_instruction_cycles("OUT (C),B", {0xED, 0x41},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::IOWrite, 0x20FE, 4}});
+
+    // 32. EX (SP),HL (+ DD EX (SP),IX)
+    check_instruction_cycles("EX (SP),HL", {0xE3},
+                             {{BC::OpcodeFetch, PC, 4},
+                              {BC::MemoryRead, 0xC000, 3}, {BC::MemoryRead, 0xC001, 3},
+                              {BC::Internal, 0xC001, 1},
+                              {BC::MemoryWrite, 0xC001, 3}, {BC::MemoryWrite, 0xC000, 3},
+                              {BC::Internal, 0xC000, 1}, {BC::Internal, 0xC000, 1}});
+    check_instruction_cycles("DD EX (SP),IX", {0xDD, 0xE3},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                              {BC::MemoryRead, 0xC000, 3}, {BC::MemoryRead, 0xC001, 3},
+                              {BC::Internal, 0xC001, 1},
+                              {BC::MemoryWrite, 0xC001, 3}, {BC::MemoryWrite, 0xC000, 3},
+                              {BC::Internal, 0xC000, 1}, {BC::Internal, 0xC000, 1}});
+
+    // 33. LDI/LDD/LDIR/LDDR
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                               {BC::MemoryRead, 0x8000, 3}, {BC::MemoryWrite, 0x9000, 3}};
+        append_internal(s, 0x9000, 2);
+        check_instruction_cycles("LDI", {0xED, 0xA0}, s);
+        check_instruction_cycles("LDD", {0xED, 0xA8}, s);
+        check_instruction_cycles("LDIR (final)", {0xED, 0xB0}, s, [](RecCPU& c) { c.set_BC(1); });
+        check_instruction_cycles("LDDR (final)", {0xED, 0xB8}, s, [](RecCPU& c) { c.set_BC(1); });
+        append_internal(s, 0x9000, 5);
+        check_instruction_cycles("LDIR (repeat)", {0xED, 0xB0}, s, [](RecCPU& c) { c.set_BC(2); });
+        check_instruction_cycles("LDDR (repeat)", {0xED, 0xB8}, s, [](RecCPU& c) { c.set_BC(2); });
+    }
+
+    // 34. CPI/CPD/CPIR/CPDR
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                               {BC::MemoryRead, 0x8000, 3}};
+        append_internal(s, 0x8000, 5);
+        check_instruction_cycles("CPI", {0xED, 0xA1}, s);
+        check_instruction_cycles("CPD", {0xED, 0xA9}, s);
+        check_instruction_cycles("CPIR (final)", {0xED, 0xB1}, s, [](RecCPU& c) { c.set_BC(1); });
+        check_instruction_cycles("CPDR (final)", {0xED, 0xB9}, s, [](RecCPU& c) { c.set_BC(1); });
+        append_internal(s, 0x8000, 5);
+        check_instruction_cycles("CPIR (repeat)", {0xED, 0xB1}, s, [](RecCPU& c) {
+            c.set_BC(2); c.set_A(0x99); c.get_bus()->ram[0x8000] = 0x11;
+        });
+        check_instruction_cycles("CPDR (repeat)", {0xED, 0xB9}, s, [](RecCPU& c) {
+            c.set_BC(2); c.set_A(0x99); c.get_bus()->ram[0x8000] = 0x11;
+        });
+    }
+
+    // 35. INI/IND/INIR/INDR
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                               {BC::Internal, IR2, 1}, {BC::IORead, 0x01FE, 4},
+                               {BC::MemoryWrite, 0x8000, 3}};
+        check_instruction_cycles("INI", {0xED, 0xA2}, s, [](RecCPU& c) { c.set_BC(0x01FE); });
+        check_instruction_cycles("IND", {0xED, 0xAA}, s, [](RecCPU& c) { c.set_BC(0x01FE); });
+        check_instruction_cycles("INIR (final)", {0xED, 0xB2}, s, [](RecCPU& c) { c.set_BC(0x01FE); });
+        check_instruction_cycles("INDR (final)", {0xED, 0xBA}, s, [](RecCPU& c) { c.set_BC(0x01FE); });
+
+        std::vector<Spec> sr = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                                {BC::Internal, IR2, 1}, {BC::IORead, 0x02FE, 4},
+                                {BC::MemoryWrite, 0x8000, 3}};
+        append_internal(sr, 0x8000, 5);
+        check_instruction_cycles("INIR (repeat)", {0xED, 0xB2}, sr, [](RecCPU& c) { c.set_BC(0x02FE); });
+        check_instruction_cycles("INDR (repeat)", {0xED, 0xBA}, sr, [](RecCPU& c) { c.set_BC(0x02FE); });
+    }
+
+    // 36. OUTI/OUTD/OTIR/OTDR
+    {
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                               {BC::Internal, IR2, 1}, {BC::MemoryRead, 0x8000, 3},
+                               {BC::IOWrite, 0x00FE, 4}};
+        check_instruction_cycles("OUTI", {0xED, 0xA3}, s, [](RecCPU& c) { c.set_BC(0x01FE); });
+        check_instruction_cycles("OUTD", {0xED, 0xAB}, s, [](RecCPU& c) { c.set_BC(0x01FE); });
+        check_instruction_cycles("OTIR (final)", {0xED, 0xB3}, s, [](RecCPU& c) { c.set_BC(0x01FE); });
+        check_instruction_cycles("OTDR (final)", {0xED, 0xBB}, s, [](RecCPU& c) { c.set_BC(0x01FE); });
+
+        std::vector<Spec> sr = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
+                                {BC::Internal, IR2, 1}, {BC::MemoryRead, 0x8000, 3},
+                                {BC::IOWrite, 0x01FE, 4}};
+        append_internal(sr, 0x01FE, 5);
+        check_instruction_cycles("OTIR (repeat)", {0xED, 0xB3}, sr, [](RecCPU& c) { c.set_BC(0x02FE); });
+        check_instruction_cycles("OTDR (repeat)", {0xED, 0xBB}, sr, [](RecCPU& c) { c.set_BC(0x02FE); });
+    }
+}
+
+static void test_interrupt_acceptance() {
+    using BC = Z80::BusCycle;
+    const uint16_t PC = 0x1000;
+    const uint8_t I = 0x40, R = 0x85; // high bit set to verify bit-7 preservation
+    const uint16_t IR1 = ir_after(I, R, 1);
+
+    // NMI: 11 T-states: M1(pc):4, ir:1, sp-1:3, sp-2:3, then NOP at 0x0066
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.request_NMI();
+        cpu.get_bus()->clear_log();
+        cpu.step();
+        uint16_t ir_after_nmi_and_nop = ir_after(I, R, 2);
+        (void)ir_after_nmi_and_nop;
+        auto expected = build_expected({
+            {BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1},
+            {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3},
+            {BC::OpcodeFetch, 0x0066, 4}
+        });
+        check(cpu.get_bus()->events == expected && cpu.get_ticks() == 15 && cpu.get_R() == 0x87,
+              "NMI acceptance cycles (11T) + R increment + NOP at 0x0066 (4T)",
+              format_events(cpu.get_bus()->events));
+    }
+
+    // IM 0 (RST 10H): 13 T-states: M1(pc):4, ir:1 x3, sp-1:3, sp-2:3
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(0);
+        cpu.request_interrupt(0xD7);
+        cpu.get_bus()->clear_log();
+        cpu.step();
+        auto expected = build_expected({
+            {BC::OpcodeFetch, PC, 4},
+            {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1},
+            {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3},
+            {BC::OpcodeFetch, 0x0010, 4}
+        });
+        check(cpu.get_bus()->events == expected && cpu.get_ticks() == 17 && cpu.get_R() == 0x87,
+              "IM 0 acceptance cycles (13T) + R increment + NOP at 0x0010 (4T)",
+              format_events(cpu.get_bus()->events));
+    }
+
+    // IM 1: 13 T-states: M1(pc):4, ir:1 x3, sp-1:3, sp-2:3
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(1);
+        cpu.request_interrupt(0xFF);
+        cpu.get_bus()->clear_log();
+        cpu.step();
+        auto expected = build_expected({
+            {BC::OpcodeFetch, PC, 4},
+            {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1},
+            {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3},
+            {BC::OpcodeFetch, 0x0038, 4}
+        });
+        check(cpu.get_bus()->events == expected && cpu.get_ticks() == 17 && cpu.get_R() == 0x87,
+              "IM 1 acceptance cycles (13T) + R increment + NOP at 0x0038 (4T)",
+              format_events(cpu.get_bus()->events));
+    }
+
+    // IM 2: 19 T-states: M1(pc):4, ir:1 x3, sp-1:3, sp-2:3, vec:3, vec+1:3
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(2);
+        cpu.get_bus()->ram[0x4004] = 0x34;
+        cpu.get_bus()->ram[0x4005] = 0x12;
+        cpu.request_interrupt(0x04);
+        cpu.get_bus()->clear_log();
+        cpu.step();
+        auto expected = build_expected({
+            {BC::OpcodeFetch, PC, 4},
+            {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1},
+            {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3},
+            {BC::MemoryRead, 0x4004, 3}, {BC::MemoryRead, 0x4005, 3},
+            {BC::OpcodeFetch, 0x1234, 4}
+        });
+        check(cpu.get_bus()->events == expected && cpu.get_ticks() == 23 && cpu.get_R() == 0x87,
+              "IM 2 acceptance cycles (19T) + R increment + NOP at 0x1234 (4T)",
+              format_events(cpu.get_bus()->events));
+    }
+}
+
+static void test_memory_contention_examples() {
+    // Source: https://sinclair.wiki.zxnet.co.uk/wiki/Contended_memory#Examples
+    // Example 1: PC=25000, HL=26000, LD (HL),A at tick 14335 -> ends at 14352
+    {
+        RecCPU cpu;
+        cpu.reset();
+        cpu.get_bus()->emulate_48k_contention = true;
+        cpu.get_bus()->ram[25000] = 0x77; // LD (HL),A
+        cpu.set_PC(25000);
+        cpu.set_HL(26000);
+        cpu.set_ticks(14335);
+        cpu.step();
+        check(cpu.get_ticks() == 14352, "Contended memory Example 1 (PC=25000, HL=26000, t=14335 -> 14352)",
+              "got " + std::to_string(cpu.get_ticks()));
+    }
+    // Example 2: PC=40000, HL=26000, LD (HL),A at tick 14335 -> ends at 14344
+    {
+        RecCPU cpu;
+        cpu.reset();
+        cpu.get_bus()->emulate_48k_contention = true;
+        cpu.get_bus()->ram[40000] = 0x77; // LD (HL),A
+        cpu.set_PC(40000);
+        cpu.set_HL(26000);
+        cpu.set_ticks(14335);
+        cpu.step();
+        check(cpu.get_ticks() == 14344, "Contended memory Example 2 (PC=40000, HL=26000, t=14335 -> 14344)",
+              "got " + std::to_string(cpu.get_ticks()));
+    }
+}
+
+static void test_io_contention_and_timing() {
+    // Source: https://sinclair.wiki.zxnet.co.uk/wiki/Contended_I/O
+    // Test IN B,(C) (ED 40: 4+4=8T prefix+op, then 4T I/O) and OUT (C),B (ED 41)
+    // Start at tick 14335 - 8 = 14327 so the I/O cycle begins at exactly 14335!
+    struct Case {
+        const char* label;
+        uint16_t port;
+        long long expected_io_end;
+        long long expected_in_tick;
+    };
+    // Calculations from t=14335 with 6,5,4,3,2,1,0,0 repeating every 8 from 14335:
+    // - 0x00FE (N:1, C:3): T1=14335 (no delay -> 14336), T2=14336 (delay 5 -> 14341, +1=14342),
+    //                      T3=14342 (+1=14343), T4=14343 (in sampled at 14343, +1=14344)
+    // - 0x00FF (N:4):      T1=14335..14339, in sampled at 14338
+    // - 0x40FE (C:1, C:3): T1=14335 (delay 6 -> 14341, +1=14342), T2=14342 (delay 0 -> 14342, +1=14343),
+    //                      T3=14343 (+1=14344), T4=14344 (in sampled at 14344, +1=14345)
+    // - 0x40FF (C:1x4):    T1=14335 (+6->14341,+1=14342), T2=14342 (+0,+1=14343),
+    //                      T3=14343 (+6->14349,+1=14350), T4=14350 (+0, in sampled at 14350, +1=14351)
+    std::vector<Case> cases = {
+        {"N:1,C:3 (0x00FE)", 0x00FE, 14344, 14343},
+        {"N:4 (0x00FF)",     0x00FF, 14339, 14338},
+        {"C:1,C:3 (0x40FE)", 0x40FE, 14345, 14344},
+        {"C:1x4 (0x40FF)",   0x40FF, 14351, 14350},
+    };
+
+    for (const auto& c : cases) {
+        // IN B,(C)
+        {
+            RecCPU cpu;
+            init_cpu(cpu, 0x8000, {0xED, 0x40});
+            cpu.set_BC(c.port);
+            cpu.set_ticks(14327);
+            cpu.get_bus()->contend_io = true;
+            cpu.get_bus()->record_io_ticks = true;
+            cpu.step();
+            check(cpu.get_ticks() == c.expected_io_end, std::string("IO IN ") + c.label + " end tick",
+                  "got " + std::to_string(cpu.get_ticks()));
+            check(cpu.get_bus()->in_calls.size() == 1 && cpu.get_bus()->in_calls[0].second == c.expected_in_tick,
+                  std::string("IO IN ") + c.label + " sampled in last T-state",
+                  cpu.get_bus()->in_calls.empty() ? "no call" : "got " + std::to_string(cpu.get_bus()->in_calls[0].second));
+            check(cpu.get_bus()->io_ticks.size() == 4, std::string("IO IN ") + c.label + " 4 t-state hooks");
+        }
+        // OUT (C),B
+        {
+            RecCPU cpu;
+            init_cpu(cpu, 0x8000, {0xED, 0x41});
+            cpu.set_BC(c.port);
+            cpu.set_ticks(14327);
+            cpu.get_bus()->contend_io = true;
+            cpu.get_bus()->record_io_ticks = true;
+            cpu.step();
+            check(cpu.get_ticks() == c.expected_io_end, std::string("IO OUT ") + c.label + " end tick",
+                  "got " + std::to_string(cpu.get_ticks()));
+            check(cpu.get_bus()->out_calls.size() == 1 &&
+                  std::get<2>(cpu.get_bus()->out_calls[0]) == c.expected_io_end,
+                  std::string("IO OUT ") + c.label + " takes effect at cycle end",
+                  cpu.get_bus()->out_calls.empty() ? "no call"
+                                                   : "got " + std::to_string(std::get<2>(cpu.get_bus()->out_calls[0])));
+            check(cpu.get_bus()->io_ticks.size() == 4, std::string("IO OUT ") + c.label + " 4 t-state hooks");
+        }
+    }
+
+    // Uncontended IN A,(n) and OUT (n),A exact sampling/effect moments
+    {
+        RecCPU cpu;
+        init_cpu(cpu, 0x8000, {0xDB, 0xFE}); // IN A,(0xFE): M1(4) + RD(3) + IO(4) = 11
+        cpu.set_ticks(100);
+        cpu.step();
+        check(cpu.get_bus()->in_calls.size() == 1 && cpu.get_bus()->in_calls[0].second == 110 && cpu.get_ticks() == 111,
+              "Uncontended IN A,(n) sampled at start+10 (T4), ends at start+11");
+    }
+    {
+        RecCPU cpu;
+        init_cpu(cpu, 0x8000, {0xD3, 0xFE}); // OUT (0xFE),A: M1(4) + RD(3) + IO(4) = 11
+        cpu.set_ticks(100);
+        cpu.step();
+        check(cpu.get_bus()->out_calls.size() == 1 && std::get<2>(cpu.get_bus()->out_calls[0]) == 111 &&
+              cpu.get_ticks() == 111,
+              "Uncontended OUT (n),A takes effect at start+11 (cycle end)");
+    }
+}
+
+static void test_halt_and_run_step_equivalence() {
+    // 1. HALT steps by 4T, fetches at PC (after HALT), increments R preserving bit 7, keeps PC constant
+    {
+        RecCPU cpu_step, cpu_run;
+        init_cpu(cpu_step, 0x8000, {0x76, 0x00}, 0x00, 0x80);
+        init_cpu(cpu_run,  0x8000, {0x76, 0x00}, 0x00, 0x80);
+
+        // Execute HALT + 4 dummy NOP cycles (limit 17 -> 4 + 4 + 4 + 4 + 4 = 20)
+        cpu_run.run(17);
+        for (int i = 0; i < 5; ++i) cpu_step.step();
+
+        check(cpu_step.get_ticks() == 20 && cpu_run.get_ticks() == 20,
+              "HALT run(17) and 5x step() both advance to tick 20",
+              "step=" + std::to_string(cpu_step.get_ticks()) + " run=" + std::to_string(cpu_run.get_ticks()));
+        check(cpu_step.get_PC() == 0x8001 && cpu_run.get_PC() == 0x8001, "HALT keeps PC at HALT+1");
+        check(cpu_step.get_R() == 0x85 && cpu_run.get_R() == 0x85,
+              "HALT increments R each 4T step preserving bit 7",
+              "step=" + std::to_string(cpu_step.get_R()) + " run=" + std::to_string(cpu_run.get_R()));
+        check(cpu_step.get_bus()->events == cpu_run.get_bus()->events,
+              "HALT bus events match exactly between run() and step()",
+              "step=[" + format_events(cpu_step.get_bus()->events) + "] run=[" +
+                  format_events(cpu_run.get_bus()->events) + "]");
+    }
+
+    // 2. Interrupt fired mid-HALT (at tick 15) must be accepted at tick 16 in BOTH run() and step()
+    {
+        using EvCPU = Z80::CPU<RecordingBus, IrqAtTickEvents>;
+        EvCPU cpu_step, cpu_run;
+        for (EvCPU* c : {&cpu_step, &cpu_run}) {
+            c->reset();
+            c->get_bus()->ram[0x8000] = 0x76; // HALT
+            c->get_bus()->ram[0x0038] = 0x00; // NOP in IM1 handler
+            c->set_PC(0x8000);
+            c->set_R(0x10);
+            c->set_IFF1(true);
+            c->set_IRQ_mode(1);
+            c->get_events()->target = 15;
+            c->get_events()->irq_data = 0xFF;
+            c->get_bus()->clear_log();
+        }
+
+        cpu_run.run(40);
+        while (cpu_step.get_ticks() < 40) cpu_step.step();
+
+        auto find_irq_tick = [](const std::vector<BusEvent>& ev) -> long long {
+            for (const auto& e : ev)
+                if (e.cycle == Z80::BusCycle::Internal) return e.tick;
+            return -1;
+        };
+        long long irq_step_t = find_irq_tick(cpu_step.get_bus()->events);
+        long long irq_run_t  = find_irq_tick(cpu_run.get_bus()->events);
+        // Tick 0: HALT (4T -> 4)
+        // Tick 4: NOP  (4T -> 8)
+        // Tick 8: NOP  (4T -> 12)
+        // Tick 12: NOP (4T -> 16; IRQ event triggers at 15)
+        // Tick 16: IRQ M1(4T -> 20), then Internal at 20!
+        check(irq_step_t == 20 && irq_run_t == 20,
+              "IRQ requested at tick 15 during HALT accepted at tick 16 (Internal at 20) in both run() and step()",
+              "step=" + std::to_string(irq_step_t) + " run=" + std::to_string(irq_run_t));
+        check(cpu_step.get_ticks() == cpu_run.get_ticks() && cpu_step.get_R() == cpu_run.get_R() &&
+              cpu_step.get_PC() == cpu_run.get_PC(),
+              "State after HALT+IRQ matches between run() and step()");
+    }
+
+    // 3. Contended HALT (PC after HALT is in 0x4000..0x7FFF)
+    {
+        RecCPU cpu;
+        init_cpu(cpu, 0x4000, {0x76, 0x00}, 0x00, 0x00);
+        cpu.get_bus()->emulate_48k_contention = true;
+        cpu.set_ticks(14335);
+        cpu.step(); // HALT at 0x4000: +6 -> 14341, +4 -> 14345
+        cpu.step(); // Dummy NOP fetch at 0x4001: at 14345 delay +4 -> 14349, +4 -> 14353
+        check(cpu.get_ticks() == 14353, "Contended HALT applies ULA delay to dummy M1 fetch at PC",
+              "got " + std::to_string(cpu.get_ticks()));
+    }
+}
+
+static void test_compile_time_compatibility() {
+    // Legacy bus with neither hook
+    {
+        Z80::CPU<LegacyBus> cpu;
+        cpu.reset();
+        cpu.get_bus()->ram[0x0000] = 0xDB; // IN A,(0x00)
+        cpu.get_bus()->ram[0x0001] = 0x00;
+        cpu.step();
+        check(cpu.get_A() == 0x42 && cpu.get_ticks() == 11, "LegacyBus compiles and keeps 11T for IN A,(n)");
+    }
+    // Bus with only before_bus_cycle
+    {
+        Z80::CPU<OnlyCycleBus> cpu;
+        cpu.reset();
+        cpu.get_bus()->ram[0x0000] = 0x00; // NOP
+        cpu.step();
+        check(cpu.get_bus()->count == 1 && cpu.get_ticks() == 4, "OnlyCycleBus compiles and receives NOP fetch");
+    }
+    // Bus with only before_io_tstate
+    {
+        Z80::CPU<OnlyIoTickBus> cpu;
+        cpu.reset();
+        cpu.get_bus()->ram[0x0000] = 0xDB; // IN A,(0x00)
+        cpu.get_bus()->ram[0x0001] = 0x00;
+        cpu.step();
+        std::vector<uint8_t> expected = {0, 1, 2, 3};
+        check(cpu.get_bus()->seen == expected && cpu.get_ticks() == 11,
+              "OnlyIoTickBus compiles and receives tstates 0..3");
+    }
+}
+
+int main() {
+    std::cout << "Running Z80 Bus Cycle / IO / HALT Tests...\n";
+
+    test_all_table_groups();
+    test_interrupt_acceptance();
+    test_memory_contention_examples();
+    test_io_contention_and_timing();
+    test_halt_and_run_step_equivalence();
+    test_compile_time_compatibility();
+
+    std::cout << "Tests passed: " << tests_passed << "\n";
+    std::cout << "Tests failed: " << tests_failed << "\n";
+    return tests_failed > 0 ? 1 : 0;
+}
