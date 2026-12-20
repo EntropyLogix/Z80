@@ -1510,7 +1510,7 @@ private:
         uint8_t r_val = get_R();
         set_R(((r_val + 1) & 0x7F) | (r_val & 0x80));
         add_ticks(2); // T3, T4 (refresh)
-        set_IFF2(get_IFF1());
+        set_IFF2(false);
         set_IFF1(false);
         switch (get_IRQ_mode()) {
         case 0: {

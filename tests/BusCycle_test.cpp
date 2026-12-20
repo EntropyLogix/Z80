@@ -746,6 +746,7 @@ static void test_interrupt_acceptance() {
         RecCPU cpu;
         init_cpu(cpu, PC, {0x00}, I, R);
         cpu.set_IFF1(true);
+        cpu.set_IFF2(true);
         cpu.set_IRQ_mode(0);
         cpu.request_interrupt(0xD7);
         cpu.get_bus()->clear_log();
@@ -758,7 +759,8 @@ static void test_interrupt_acceptance() {
         });
         std::vector<std::pair<uint16_t, long long>> expected_reads = {{0x0010, 15}};
         check(cpu.get_bus()->events == expected && cpu.get_bus()->read_calls == expected_reads &&
-                  cpu.get_ticks() == 17 && cpu.get_R() == 0x87,
+                  cpu.get_ticks() == 17 && cpu.get_R() == 0x87 &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == false,
               "IM 0 acceptance cycles (6T InterruptAck + 1T Internal + 6T push = 13T) + NOP at 0x0010 (4T)",
               format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
     }
@@ -768,6 +770,7 @@ static void test_interrupt_acceptance() {
         RecCPU cpu;
         init_cpu(cpu, PC, {0x00}, I, R);
         cpu.set_IFF1(true);
+        cpu.set_IFF2(true);
         cpu.set_IRQ_mode(1);
         cpu.request_interrupt(0xFF);
         cpu.get_bus()->clear_log();
@@ -780,7 +783,8 @@ static void test_interrupt_acceptance() {
         });
         std::vector<std::pair<uint16_t, long long>> expected_reads = {{0x0038, 15}};
         check(cpu.get_bus()->events == expected && cpu.get_bus()->read_calls == expected_reads &&
-                  cpu.get_ticks() == 17 && cpu.get_R() == 0x87,
+                  cpu.get_ticks() == 17 && cpu.get_R() == 0x87 &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == false,
               "IM 1 acceptance cycles (6T InterruptAck + 1T Internal + 6T push = 13T) + NOP at 0x0038 (4T)",
               format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
     }
@@ -790,6 +794,7 @@ static void test_interrupt_acceptance() {
         RecCPU cpu;
         init_cpu(cpu, PC, {0x00}, I, R);
         cpu.set_IFF1(true);
+        cpu.set_IFF2(true);
         cpu.set_IRQ_mode(2);
         cpu.get_bus()->ram[0x4004] = 0x34;
         cpu.get_bus()->ram[0x4005] = 0x12;
@@ -807,7 +812,8 @@ static void test_interrupt_acceptance() {
             {0x4004, 15}, {0x4005, 18}, {0x1234, 21}
         };
         check(cpu.get_bus()->events == expected && cpu.get_bus()->read_calls == expected_reads &&
-                  cpu.get_ticks() == 23 && cpu.get_R() == 0x87,
+                  cpu.get_ticks() == 23 && cpu.get_R() == 0x87 &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == false,
               "IM 2 acceptance cycles (6T InterruptAck + 1T Internal + 6T push + 6T vec = 19T) + NOP at 0x1234 (4T)",
               format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
     }
@@ -1201,7 +1207,7 @@ static void test_accept_pending_interrupt() {
         cpu.set_SP(SP);
         cpu.set_A(0xAA);
         cpu.set_IFF1(true);
-        cpu.set_IFF2(false);
+        cpu.set_IFF2(true);
         cpu.set_IRQ_mode(0);
         cpu.set_halted(halted);
         cpu.get_bus()->ram[0x0010] = 0x3E; // LD A, 0x55 (must NOT execute)
@@ -1220,7 +1226,7 @@ static void test_accept_pending_interrupt() {
         std::string tag = std::string("accept IRQ IM 0 (halted=") + (halted ? "1" : "0") + ")";
         check(accepted && cpu.get_PC() == 0x0010 && cpu.get_WZ() == 0x0010 &&
                   cpu.get_SP() == 0xBFFE && cpu.get_R() == 0x86 &&
-                  cpu.get_IFF1() == false && cpu.get_IFF2() == true &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == false &&
                   !cpu.is_IRQ_requested() && !cpu.is_halted() &&
                   cpu.get_ticks() == 13 && cpu.get_A() == 0xAA &&
                   cpu.get_bus()->ram[0xBFFF] == 0x12 && cpu.get_bus()->ram[0xBFFE] == 0x34 &&
@@ -1235,7 +1241,7 @@ static void test_accept_pending_interrupt() {
         cpu.set_SP(SP);
         cpu.set_A(0xAB);
         cpu.set_IFF1(true);
-        cpu.set_IFF2(false);
+        cpu.set_IFF2(true);
         cpu.set_IRQ_mode(1);
         cpu.set_halted(halted);
         cpu.get_bus()->ram[0x0038] = 0x3E; // LD A, 0x77 (must NOT execute)
@@ -1254,7 +1260,7 @@ static void test_accept_pending_interrupt() {
         std::string tag = std::string("accept IRQ IM 1 (halted=") + (halted ? "1" : "0") + ")";
         check(accepted && cpu.get_PC() == 0x0038 && cpu.get_WZ() == 0x0038 &&
                   cpu.get_SP() == 0xBFFE && cpu.get_R() == 0x86 &&
-                  cpu.get_IFF1() == false && cpu.get_IFF2() == true &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == false &&
                   !cpu.is_IRQ_requested() && !cpu.is_halted() &&
                   cpu.get_ticks() == 13 && cpu.get_A() == 0xAB &&
                   cpu.get_bus()->ram[0xBFFF] == 0x12 && cpu.get_bus()->ram[0xBFFE] == 0x34 &&
@@ -1269,7 +1275,7 @@ static void test_accept_pending_interrupt() {
         cpu.set_SP(SP);
         cpu.set_A(0xAC);
         cpu.set_IFF1(true);
-        cpu.set_IFF2(false);
+        cpu.set_IFF2(true);
         cpu.set_IRQ_mode(2);
         cpu.set_halted(halted);
         cpu.get_bus()->ram[0x4004] = 0x78;
@@ -1293,7 +1299,7 @@ static void test_accept_pending_interrupt() {
         std::string tag = std::string("accept IRQ IM 2 (halted=") + (halted ? "1" : "0") + ")";
         check(accepted && cpu.get_PC() == 0x5678 && cpu.get_WZ() == 0x5678 &&
                   cpu.get_SP() == 0xBFFE && cpu.get_R() == 0x86 &&
-                  cpu.get_IFF1() == false && cpu.get_IFF2() == true &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == false &&
                   !cpu.is_IRQ_requested() && !cpu.is_halted() &&
                   cpu.get_ticks() == 19 && cpu.get_A() == 0xAC &&
                   cpu.get_bus()->ram[0xBFFF] == 0x12 && cpu.get_bus()->ram[0xBFFE] == 0x34 &&

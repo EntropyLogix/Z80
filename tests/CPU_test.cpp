@@ -1390,7 +1390,7 @@ void test_interrupts() {
     cpu.get_bus()->write(0x0039, 0xFE);
     cpu.set_PC(0x2000);
     cpu.set_IFF1(true);
-    cpu.set_IFF2(false);
+    cpu.set_IFF2(true);
     cpu.set_IRQ_mode(1);
     cpu.step();
     cpu.request_interrupt(0xFF); 
@@ -1398,9 +1398,8 @@ void test_interrupts() {
     run_until_pc(cpu, 0x0038);
 
     check(cpu.get_PC() == 0x0038, "IM 1 jumps to 0x0038");
-    check(cpu.get_IFF1() == false, "IRQ disables IFF1");
-    // The CPU implementation seems to incorrectly copy IFF1 to IFF2 for IRQ (bug in header-only lib)
-    // check(cpu.get_IFF2() == false, "IRQ disables IFF2");
+    check(cpu.get_IFF1() == false, "IRQ IM 1 disables IFF1");
+    check(cpu.get_IFF2() == false, "IRQ IM 1 disables IFF2");
 
     // Test IM 2
     cpu.reset();
@@ -1410,6 +1409,7 @@ void test_interrupts() {
     cpu.get_bus()->write(0x3413, 0xFE);
     cpu.set_PC(0x3000);
     cpu.set_IFF1(true);
+    cpu.set_IFF2(true);
     cpu.set_IRQ_mode(2);
     cpu.set_I(0x40);
     cpu.step();
@@ -1420,6 +1420,8 @@ void test_interrupts() {
     run_until_pc(cpu, 0x3412);
 
     check(cpu.get_PC() == 0x3412, "IM 2 jumps to vector handler");
+    check(cpu.get_IFF1() == false, "IRQ IM 2 disables IFF1");
+    check(cpu.get_IFF2() == false, "IRQ IM 2 disables IFF2");
 
     // Test IM 0
     cpu.reset();
@@ -1429,6 +1431,7 @@ void test_interrupts() {
     cpu.get_bus()->write(0x0011, 0xFE);
     cpu.set_PC(0x4000);
     cpu.set_IFF1(true);
+    cpu.set_IFF2(true);
     cpu.set_IRQ_mode(0);
     cpu.step();
     cpu.request_interrupt(0xD7); // RST 10H
@@ -1436,6 +1439,122 @@ void test_interrupts() {
     run_until_pc(cpu, 0x0010);
 
     check(cpu.get_PC() == 0x0010, "IM 0 executes opcode (RST 10H)");
+    check(cpu.get_IFF1() == false, "IRQ IM 0 disables IFF1");
+    check(cpu.get_IFF2() == false, "IRQ IM 0 disables IFF2");
+
+    // Test run() clears IFF1 and IFF2 in IM 0, IM 1, IM 2
+    for (int mode : {0, 1, 2}) {
+        cpu.reset();
+        cpu.set_SP(0xC000);
+        cpu.set_PC(0x5000);
+        cpu.set_IFF1(true);
+        cpu.set_IFF2(true);
+        cpu.set_IRQ_mode(mode);
+        uint16_t handler = 0x0038;
+        uint8_t data = 0xFF;
+        if (mode == 0) {
+            handler = 0x0010;
+            data = 0xD7; // RST 10H
+        } else if (mode == 2) {
+            cpu.set_I(0x40);
+            cpu.get_bus()->write(0x4004, 0x78);
+            cpu.get_bus()->write(0x4005, 0x56);
+            handler = 0x5678;
+            data = 0x04;
+        }
+        cpu.get_bus()->write(handler, 0x00); // NOP
+        cpu.request_interrupt(data);
+        cpu.run(1);
+        check(cpu.get_PC() == static_cast<uint16_t>(handler + 1), "run() IRQ IM " + std::to_string(mode) + " enters handler");
+        check(cpu.get_IFF1() == false && cpu.get_IFF2() == false, "run() IRQ IM " + std::to_string(mode) + " disables IFF1 and IFF2");
+    }
+
+    // Test RETI without EI leaves interrupts disabled
+    cpu.reset();
+    cpu.set_SP(0xC000);
+    cpu.set_PC(0x2000);
+    cpu.set_IFF1(true);
+    cpu.set_IFF2(true);
+    cpu.set_IRQ_mode(1);
+    cpu.get_bus()->write(0x0038, 0xED); // RETI
+    cpu.get_bus()->write(0x0039, 0x4D);
+    cpu.set_ticks(0);
+    cpu.request_interrupt(0xFF);
+    cpu.step();
+    check(cpu.get_PC() == 0x2000, "RETI without EI returns to interrupted PC");
+    check(cpu.get_IFF1() == false && cpu.get_IFF2() == false, "RETI without EI does not re-enable interrupts");
+    check(cpu.get_ticks() == 27, "IRQ IM 1 + RETI takes 27 ticks");
+
+    // Test RETN without EI leaves interrupts disabled
+    cpu.reset();
+    cpu.set_SP(0xC000);
+    cpu.set_PC(0x2000);
+    cpu.set_IFF1(true);
+    cpu.set_IFF2(true);
+    cpu.set_IRQ_mode(1);
+    cpu.get_bus()->write(0x0038, 0xED); // RETN
+    cpu.get_bus()->write(0x0039, 0x45);
+    cpu.set_ticks(0);
+    cpu.request_interrupt(0xFF);
+    cpu.step();
+    check(cpu.get_PC() == 0x2000, "RETN without EI returns to interrupted PC");
+    check(cpu.get_IFF1() == false && cpu.get_IFF2() == false, "RETN without EI does not re-enable interrupts");
+    check(cpu.get_ticks() == 27, "IRQ IM 1 + RETN takes 27 ticks");
+
+    // Test EI before RETI re-enables interrupts
+    cpu.reset();
+    cpu.set_SP(0xC000);
+    cpu.set_PC(0x2000);
+    cpu.set_IFF1(true);
+    cpu.set_IFF2(true);
+    cpu.set_IRQ_mode(1);
+    cpu.get_bus()->write(0x0038, 0xFB); // EI
+    cpu.get_bus()->write(0x0039, 0xED); // RETI
+    cpu.get_bus()->write(0x003A, 0x4D);
+    cpu.set_ticks(0);
+    cpu.request_interrupt(0xFF);
+    cpu.step(); // accept IRQ + EI
+    cpu.step(); // RETI
+    check(cpu.get_PC() == 0x2000, "EI + RETI returns to interrupted PC");
+    check(cpu.get_IFF1() == true && cpu.get_IFF2() == true, "EI before RETI re-enables interrupts");
+    check(cpu.get_ticks() == 31, "IRQ IM 1 + EI + RETI takes 31 ticks");
+    cpu.request_interrupt(0xFF);
+    check(cpu.accept_pending_interrupt() && cpu.get_PC() == 0x0038, "subsequent IRQ accepted after EI + RETI");
+
+    // Test LD A,I and LD A,R inside IRQ handler clear P/V flag
+    cpu.reset();
+    cpu.set_SP(0xC000);
+    cpu.set_PC(0x2000);
+    cpu.set_I(0x12);
+    cpu.set_F(0xFF); // P/V initially set
+    cpu.set_IFF1(true);
+    cpu.set_IFF2(true);
+    cpu.set_IRQ_mode(1);
+    cpu.get_bus()->write(0x0038, 0xED); // LD A,I
+    cpu.get_bus()->write(0x0039, 0x57);
+    cpu.set_ticks(0);
+    cpu.request_interrupt(0xFF);
+    cpu.step();
+    check(cpu.get_A() == 0x12, "LD A,I in IRQ handler loads I");
+    check((cpu.get_F() & 0x04) == 0, "LD A,I in IRQ handler clears P/V flag");
+    check(cpu.get_IFF1() == false && cpu.get_IFF2() == false, "IFF1 and IFF2 remain 0 after LD A,I in IRQ handler");
+    check(cpu.get_ticks() == 22, "IRQ IM 1 + LD A,I takes 22 ticks");
+
+    cpu.reset();
+    cpu.set_SP(0xC000);
+    cpu.set_PC(0x2000);
+    cpu.set_R(0x10);
+    cpu.set_F(0xFF); // P/V initially set
+    cpu.set_IFF1(true);
+    cpu.set_IFF2(true);
+    cpu.set_IRQ_mode(1);
+    cpu.get_bus()->write(0x0038, 0xED); // LD A,R
+    cpu.get_bus()->write(0x0039, 0x5F);
+    cpu.set_ticks(0);
+    cpu.request_interrupt(0xFF);
+    cpu.step();
+    check((cpu.get_F() & 0x04) == 0, "LD A,R in IRQ handler clears P/V flag");
+    check(cpu.get_ticks() == 22, "IRQ IM 1 + LD A,R takes 22 ticks");
 }
 
 void test_state_save_restore() {
