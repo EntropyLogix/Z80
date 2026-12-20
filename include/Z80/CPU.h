@@ -42,7 +42,8 @@ enum class BusCycle : uint8_t {
     MemoryWrite,
     IORead,
     IOWrite,
-    Internal
+    Internal,
+    InterruptAck
 };
 
 namespace detail {
@@ -844,10 +845,14 @@ private:
         return (static_cast<uint16_t>(get_I()) << 8) | get_R();
     }
     void internal_ticks_impl(uint16_t address, int count) {
-        m_address_bus = address;
-        for (int i = 0; i < count; ++i) {
-            m_bus->before_bus_cycle(BusCycle::Internal, address);
-            add_tick();
+        if constexpr (detail::has_before_bus_cycle<TBus>::value) {
+            m_address_bus = address;
+            for (int i = 0; i < count; ++i) {
+                m_bus->before_bus_cycle(BusCycle::Internal, address);
+                add_tick();
+            }
+        } else {
+            add_ticks(count);
         }
     }
     template <int Count>
@@ -967,6 +972,7 @@ private:
         if constexpr (detail::has_before_bus_cycle<TBus>::value)
             m_bus->before_bus_cycle(BusCycle::OpcodeFetch, current_pc);
         add_ticks(2); // T1, T2
+        m_data_bus = m_bus->read(current_pc);
         uint8_t r_val = get_R();
         set_R(((r_val + 1) & 0x7F) | (r_val & 0x80));
         add_ticks(2); // T3, T4
@@ -1466,6 +1472,7 @@ private:
         if constexpr (detail::has_before_bus_cycle<TBus>::value)
             m_bus->before_bus_cycle(BusCycle::OpcodeFetch, pc);
         add_ticks(2); // T1, T2
+        m_data_bus = m_bus->read(pc);
         uint8_t r_val = get_R();
         set_R(((r_val + 1) & 0x7F) | (r_val & 0x80));
         add_ticks(2); // T3, T4
@@ -1486,12 +1493,11 @@ private:
         uint16_t pc = get_PC();
         m_address_bus = pc;
         if constexpr (detail::has_before_bus_cycle<TBus>::value)
-            m_bus->before_bus_cycle(BusCycle::OpcodeFetch, pc);
-        add_ticks(2); // T1, T2
+            m_bus->before_bus_cycle(BusCycle::InterruptAck, pc);
+        add_ticks(4); // T1, T2 + 2 wait states during interrupt acknowledge cycle
         uint8_t r_val = get_R();
         set_R(((r_val + 1) & 0x7F) | (r_val & 0x80));
-        add_ticks(2); // T3, T4
-        internal_ticks_ir(2); // Two wait states during interrupt acknowledge cycle
+        add_ticks(2); // T3, T4 (refresh)
         set_IFF2(get_IFF1());
         set_IFF1(false);
         switch (get_IRQ_mode()) {

@@ -37,9 +37,10 @@ static const char* cycle_name(Z80::BusCycle c) {
     case Z80::BusCycle::OpcodeFetch: return "M1";
     case Z80::BusCycle::MemoryRead:  return "RD";
     case Z80::BusCycle::MemoryWrite: return "WR";
-    case Z80::BusCycle::IORead:      return "IN";
-    case Z80::BusCycle::IOWrite:     return "OUT";
-    case Z80::BusCycle::Internal:    return "INT";
+    case Z80::BusCycle::IORead:       return "IN";
+    case Z80::BusCycle::IOWrite:      return "OUT";
+    case Z80::BusCycle::Internal:     return "INT";
+    case Z80::BusCycle::InterruptAck: return "INTACK";
     }
     return "?";
 }
@@ -75,11 +76,17 @@ public:
         uint16_t port;
         uint8_t tstate;
         long long tick;
+
+        bool operator==(const IoTickEvent& other) const {
+            return port == other.port && tstate == other.tstate && tick == other.tick;
+        }
     };
     std::vector<IoTickEvent> io_ticks;
+    std::vector<std::pair<uint16_t, long long>> read_calls;
     std::vector<std::pair<uint16_t, long long>> in_calls;
     std::vector<std::tuple<uint16_t, uint8_t, long long>> out_calls;
     uint8_t in_value = 0x5A;
+    bool time_dependent_in = false;
 
     bool emulate_48k_contention = false;
     bool contend_io = false;
@@ -100,18 +107,23 @@ public:
     void clear_log() {
         events.clear();
         io_ticks.clear();
+        read_calls.clear();
         in_calls.clear();
         out_calls.clear();
     }
 
-    uint8_t read(uint16_t address) { return ram[address]; }
+    uint8_t read(uint16_t address) {
+        read_calls.push_back({address, m_cpu->get_ticks()});
+        return ram[address];
+    }
     void write(uint16_t address, uint8_t value) { ram[address] = value; }
     uint8_t peek(uint16_t address) const { return ram[address]; }
     void poke(uint16_t address, uint8_t value) { ram[address] = value; }
 
     uint8_t in(uint16_t port) {
-        in_calls.push_back({port, m_cpu->get_ticks()});
-        return in_value;
+        long long t = m_cpu->get_ticks();
+        in_calls.push_back({port, t});
+        return time_dependent_in ? static_cast<uint8_t>(t & 0xFF) : in_value;
     }
 
     void out(uint16_t port, uint8_t value) {
@@ -120,7 +132,10 @@ public:
 
     void before_bus_cycle(Z80::BusCycle cycle, uint16_t address) {
         events.push_back({cycle, address, m_cpu->get_ticks()});
-        if (emulate_48k_contention && cycle != Z80::BusCycle::IORead && cycle != Z80::BusCycle::IOWrite) {
+        if (emulate_48k_contention &&
+            cycle != Z80::BusCycle::IORead &&
+            cycle != Z80::BusCycle::IOWrite &&
+            cycle != Z80::BusCycle::InterruptAck) {
             apply_48k_contention(address);
         }
     }
@@ -676,32 +691,57 @@ static void test_all_table_groups() {
     }
 }
 
+static std::string format_io_ticks(const std::vector<RecordingBus::IoTickEvent>& ticks) {
+    std::ostringstream oss;
+    for (size_t i = 0; i < ticks.size(); ++i) {
+        if (i) oss << ", ";
+        oss << "(0x" << std::hex << ticks[i].port << ", T" << std::dec << (int)ticks[i].tstate
+            << ", " << ticks[i].tick << ")";
+    }
+    return oss.str();
+}
+
+static std::string format_reads(const std::vector<std::pair<uint16_t, long long>>& reads) {
+    std::ostringstream oss;
+    for (size_t i = 0; i < reads.size(); ++i) {
+        if (i) oss << ", ";
+        oss << "read@0x" << std::hex << reads[i].first << ":" << std::dec << reads[i].second;
+    }
+    return oss.str();
+}
+
 static void test_interrupt_acceptance() {
     using BC = Z80::BusCycle;
     const uint16_t PC = 0x1000;
     const uint8_t I = 0x40, R = 0x85; // high bit set to verify bit-7 preservation
     const uint16_t IR1 = ir_after(I, R, 1);
 
-    // NMI: 11 T-states: M1(pc):4, ir:1, sp-1:3, sp-2:3, then NOP at 0x0066
+    // NMI: 11 T-states: M1(pc):4 (reads PC at T1+2, ignores byte), ir:1, sp-1:3, sp-2:3, then NOP at 0x0066
     {
         RecCPU cpu;
-        init_cpu(cpu, PC, {0x00}, I, R);
+        init_cpu(cpu, 0x1234, {0xA5}, I, R); // 0xA5 = AND L (must NOT execute)
+        cpu.set_A(0xFF);
+        cpu.set_L(0x00);
+        cpu.get_bus()->ram[0x0066] = 0x00; // NOP
         cpu.request_NMI();
         cpu.get_bus()->clear_log();
         cpu.step();
-        uint16_t ir_after_nmi_and_nop = ir_after(I, R, 2);
-        (void)ir_after_nmi_and_nop;
         auto expected = build_expected({
-            {BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1},
+            {BC::OpcodeFetch, 0x1234, 4}, {BC::Internal, IR1, 1},
             {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3},
             {BC::OpcodeFetch, 0x0066, 4}
         });
+        std::vector<std::pair<uint16_t, long long>> expected_reads = {{0x1234, 2}, {0x0066, 13}};
         check(cpu.get_bus()->events == expected && cpu.get_ticks() == 15 && cpu.get_R() == 0x87,
               "NMI acceptance cycles (11T) + R increment + NOP at 0x0066 (4T)",
               format_events(cpu.get_bus()->events));
+        check(cpu.get_bus()->read_calls == expected_reads && cpu.get_A() == 0xFF &&
+                  cpu.get_bus()->ram[0xBFFF] == 0x12 && cpu.get_bus()->ram[0xBFFE] == 0x34,
+              "NMI performs ignored M1 read of PC at +2T before handler and pushes PC",
+              format_reads(cpu.get_bus()->read_calls));
     }
 
-    // IM 0 (RST 10H): 13 T-states: M1(pc):4, ir:1 x3, sp-1:3, sp-2:3
+    // IM 0 (RST 10H): 13 T-states: InterruptAck(pc):6, ir:1, sp-1:3, sp-2:3 (no OpcodeFetch/read at PC)
     {
         RecCPU cpu;
         init_cpu(cpu, PC, {0x00}, I, R);
@@ -711,17 +751,19 @@ static void test_interrupt_acceptance() {
         cpu.get_bus()->clear_log();
         cpu.step();
         auto expected = build_expected({
-            {BC::OpcodeFetch, PC, 4},
-            {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1},
+            {BC::InterruptAck, PC, 6},
+            {BC::Internal, IR1, 1},
             {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3},
             {BC::OpcodeFetch, 0x0010, 4}
         });
-        check(cpu.get_bus()->events == expected && cpu.get_ticks() == 17 && cpu.get_R() == 0x87,
-              "IM 0 acceptance cycles (13T) + R increment + NOP at 0x0010 (4T)",
-              format_events(cpu.get_bus()->events));
+        std::vector<std::pair<uint16_t, long long>> expected_reads = {{0x0010, 15}};
+        check(cpu.get_bus()->events == expected && cpu.get_bus()->read_calls == expected_reads &&
+                  cpu.get_ticks() == 17 && cpu.get_R() == 0x87,
+              "IM 0 acceptance cycles (6T InterruptAck + 1T Internal + 6T push = 13T) + NOP at 0x0010 (4T)",
+              format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
     }
 
-    // IM 1: 13 T-states: M1(pc):4, ir:1 x3, sp-1:3, sp-2:3
+    // IM 1: 13 T-states: InterruptAck(pc):6, ir:1, sp-1:3, sp-2:3
     {
         RecCPU cpu;
         init_cpu(cpu, PC, {0x00}, I, R);
@@ -731,17 +773,19 @@ static void test_interrupt_acceptance() {
         cpu.get_bus()->clear_log();
         cpu.step();
         auto expected = build_expected({
-            {BC::OpcodeFetch, PC, 4},
-            {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1},
+            {BC::InterruptAck, PC, 6},
+            {BC::Internal, IR1, 1},
             {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3},
             {BC::OpcodeFetch, 0x0038, 4}
         });
-        check(cpu.get_bus()->events == expected && cpu.get_ticks() == 17 && cpu.get_R() == 0x87,
-              "IM 1 acceptance cycles (13T) + R increment + NOP at 0x0038 (4T)",
-              format_events(cpu.get_bus()->events));
+        std::vector<std::pair<uint16_t, long long>> expected_reads = {{0x0038, 15}};
+        check(cpu.get_bus()->events == expected && cpu.get_bus()->read_calls == expected_reads &&
+                  cpu.get_ticks() == 17 && cpu.get_R() == 0x87,
+              "IM 1 acceptance cycles (6T InterruptAck + 1T Internal + 6T push = 13T) + NOP at 0x0038 (4T)",
+              format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
     }
 
-    // IM 2: 19 T-states: M1(pc):4, ir:1 x3, sp-1:3, sp-2:3, vec:3, vec+1:3
+    // IM 2: 19 T-states: InterruptAck(pc):6, ir:1, sp-1:3, sp-2:3, vec:3, vec+1:3
     {
         RecCPU cpu;
         init_cpu(cpu, PC, {0x00}, I, R);
@@ -753,15 +797,45 @@ static void test_interrupt_acceptance() {
         cpu.get_bus()->clear_log();
         cpu.step();
         auto expected = build_expected({
-            {BC::OpcodeFetch, PC, 4},
-            {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1}, {BC::Internal, IR1, 1},
+            {BC::InterruptAck, PC, 6},
+            {BC::Internal, IR1, 1},
             {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3},
             {BC::MemoryRead, 0x4004, 3}, {BC::MemoryRead, 0x4005, 3},
             {BC::OpcodeFetch, 0x1234, 4}
         });
-        check(cpu.get_bus()->events == expected && cpu.get_ticks() == 23 && cpu.get_R() == 0x87,
-              "IM 2 acceptance cycles (19T) + R increment + NOP at 0x1234 (4T)",
-              format_events(cpu.get_bus()->events));
+        std::vector<std::pair<uint16_t, long long>> expected_reads = {
+            {0x4004, 15}, {0x4005, 18}, {0x1234, 21}
+        };
+        check(cpu.get_bus()->events == expected && cpu.get_bus()->read_calls == expected_reads &&
+                  cpu.get_ticks() == 23 && cpu.get_R() == 0x87,
+              "IM 2 acceptance cycles (6T InterruptAck + 1T Internal + 6T push + 6T vec = 19T) + NOP at 0x1234 (4T)",
+              format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
+    }
+
+    // Contended IRQ at t=14335 (PC=0x4000, I=0x41, R=0x15, SP=0xA000):
+    // bus delays memory & Internal cycles per 48K table, NOT InterruptAck.
+    // InterruptAck(0x4000)@14335 (6T -> 14341), Internal(0x4116)@14341 (phase 6, delay 0 -> 14342),
+    // stack write begins at 14342.
+    for (uint8_t mode : {0, 1, 2}) {
+        RecCPU cpu;
+        init_cpu(cpu, 0x4000, {0x00}, 0x41, 0x15);
+        cpu.set_SP(0xA000);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(mode);
+        cpu.set_ticks(14335);
+        cpu.get_bus()->emulate_48k_contention = true;
+        cpu.get_bus()->ram[0x4104] = 0x00;
+        cpu.get_bus()->ram[0x4105] = 0x80;
+        cpu.request_interrupt(mode == 2 ? 0x04 : 0xFF);
+        cpu.get_bus()->clear_log();
+        cpu.step();
+        const auto& ev = cpu.get_bus()->events;
+        bool ok = ev.size() >= 3 &&
+                  ev[0] == BusEvent{BC::InterruptAck, 0x4000, 14335} &&
+                  ev[1] == BusEvent{BC::Internal, 0x4116, 14341} &&
+                  ev[2] == BusEvent{BC::MemoryWrite, 0x9FFF, 14342};
+        check(ok, "Contended IRQ IM " + std::to_string(mode) + " (no InterruptAck delay) writes stack at 14342",
+              format_events(ev));
     }
 }
 
@@ -798,26 +872,35 @@ static void test_memory_contention_examples() {
 static void test_io_contention_and_timing() {
     // Source: https://sinclair.wiki.zxnet.co.uk/wiki/Contended_I/O
     // Test IN B,(C) (ED 40: 4+4=8T prefix+op, then 4T I/O) and OUT (C),B (ED 41)
-    // Start at tick 14335 - 8 = 14327 so the I/O cycle begins at exactly 14335!
     struct Case {
         const char* label;
         uint16_t port;
+        long long start_tick;
         long long expected_io_end;
         long long expected_in_tick;
+        std::vector<RecordingBus::IoTickEvent> expected_io_ticks;
     };
     // Calculations from t=14335 with 6,5,4,3,2,1,0,0 repeating every 8 from 14335:
-    // - 0x00FE (N:1, C:3): T1=14335 (no delay -> 14336), T2=14336 (delay 5 -> 14341, +1=14342),
-    //                      T3=14342 (+1=14343), T4=14343 (in sampled at 14343, +1=14344)
-    // - 0x00FF (N:4):      T1=14335..14339, in sampled at 14338
-    // - 0x40FE (C:1, C:3): T1=14335 (delay 6 -> 14341, +1=14342), T2=14342 (delay 0 -> 14342, +1=14343),
-    //                      T3=14343 (+1=14344), T4=14344 (in sampled at 14344, +1=14345)
-    // - 0x40FF (C:1x4):    T1=14335 (+6->14341,+1=14342), T2=14342 (+0,+1=14343),
-    //                      T3=14343 (+6->14349,+1=14350), T4=14350 (+0, in sampled at 14350, +1=14351)
+    // - 0x00FE (N:1, C:3) @14335: T1=14335 (+0->14336), T2=14336 (+5->14341,+1=14342),
+    //                             T3=14342 (+1=14343), T4=14343 (IN@14343, +1=14344, OUT@14344)
+    // - 0x00FF (N:4)      @14335: T1..T4=14335..14338, IN@14338, OUT@14339
+    // - 0x40FE (C:1, C:3) @14335: T1=14335 (+6->14341,+1=14342), T2=14342 (+0,+1=14343),
+    //                             T3=14343 (+1=14344), T4=14344 (IN@14344, +1=14345, OUT@14345)
+    // - 0x40FF (C:1x4)    @14335: T1=14335 (+6->14341,+1=14342), T2=14342 (+0,+1=14343),
+    //                             T3=14343 (+6->14349,+1=14350), T4=14350 (+0, IN@14350, +1=14351, OUT@14351)
+    // - 0x40FF (C:1x4)    @14342: T1=14342 (+0,+1=14343), T2=14343 (+6->14349,+1=14350),
+    //                             T3=14350 (+0,+1=14351), T4=14351 (+6->14357, IN@14357, +1=14358, OUT@14358)
     std::vector<Case> cases = {
-        {"N:1,C:3 (0x00FE)", 0x00FE, 14344, 14343},
-        {"N:4 (0x00FF)",     0x00FF, 14339, 14338},
-        {"C:1,C:3 (0x40FE)", 0x40FE, 14345, 14344},
-        {"C:1x4 (0x40FF)",   0x40FF, 14351, 14350},
+        {"N:1,C:3 (0x00FE) @14335", 0x00FE, 14327, 14344, 14343,
+         {{0x00FE, 0, 14335}, {0x00FE, 1, 14336}, {0x00FE, 2, 14342}, {0x00FE, 3, 14343}}},
+        {"N:4 (0x00FF) @14335",     0x00FF, 14327, 14339, 14338,
+         {{0x00FF, 0, 14335}, {0x00FF, 1, 14336}, {0x00FF, 2, 14337}, {0x00FF, 3, 14338}}},
+        {"C:1,C:3 (0x40FE) @14335", 0x40FE, 14327, 14345, 14344,
+         {{0x40FE, 0, 14335}, {0x40FE, 1, 14342}, {0x40FE, 2, 14343}, {0x40FE, 3, 14344}}},
+        {"C:1x4 (0x40FF) @14335",   0x40FF, 14327, 14351, 14350,
+         {{0x40FF, 0, 14335}, {0x40FF, 1, 14342}, {0x40FF, 2, 14343}, {0x40FF, 3, 14350}}},
+        {"C:1x4 (0x40FF) @14342 (delayed T4)", 0x40FF, 14334, 14358, 14357,
+         {{0x40FF, 0, 14342}, {0x40FF, 1, 14343}, {0x40FF, 2, 14350}, {0x40FF, 3, 14351}}},
     };
 
     for (const auto& c : cases) {
@@ -826,34 +909,48 @@ static void test_io_contention_and_timing() {
             RecCPU cpu;
             init_cpu(cpu, 0x8000, {0xED, 0x40});
             cpu.set_BC(c.port);
-            cpu.set_ticks(14327);
+            cpu.set_ticks(c.start_tick);
             cpu.get_bus()->contend_io = true;
             cpu.get_bus()->record_io_ticks = true;
+            cpu.get_bus()->time_dependent_in = true;
             cpu.step();
+            uint8_t expected_val = static_cast<uint8_t>(c.expected_in_tick & 0xFF);
             check(cpu.get_ticks() == c.expected_io_end, std::string("IO IN ") + c.label + " end tick",
                   "got " + std::to_string(cpu.get_ticks()));
-            check(cpu.get_bus()->in_calls.size() == 1 && cpu.get_bus()->in_calls[0].second == c.expected_in_tick,
-                  std::string("IO IN ") + c.label + " sampled in last T-state",
-                  cpu.get_bus()->in_calls.empty() ? "no call" : "got " + std::to_string(cpu.get_bus()->in_calls[0].second));
-            check(cpu.get_bus()->io_ticks.size() == 4, std::string("IO IN ") + c.label + " 4 t-state hooks");
+            check(cpu.get_bus()->in_calls.size() == 1 &&
+                      cpu.get_bus()->in_calls[0].first == c.port &&
+                      cpu.get_bus()->in_calls[0].second == c.expected_in_tick &&
+                      cpu.get_B() == expected_val,
+                  std::string("IO IN ") + c.label + " sampled in last T-state (value matches tick)",
+                  cpu.get_bus()->in_calls.empty()
+                      ? "no call"
+                      : "got tick=" + std::to_string(cpu.get_bus()->in_calls[0].second) +
+                            " B=" + std::to_string(cpu.get_B()));
+            check(cpu.get_bus()->io_ticks == c.expected_io_ticks,
+                  std::string("IO IN ") + c.label + " (port, tstate, tick) triples",
+                  format_io_ticks(cpu.get_bus()->io_ticks));
         }
         // OUT (C),B
         {
             RecCPU cpu;
             init_cpu(cpu, 0x8000, {0xED, 0x41});
             cpu.set_BC(c.port);
-            cpu.set_ticks(14327);
+            cpu.set_ticks(c.start_tick);
             cpu.get_bus()->contend_io = true;
             cpu.get_bus()->record_io_ticks = true;
             cpu.step();
+            uint8_t expected_out_val = static_cast<uint8_t>(c.port >> 8);
             check(cpu.get_ticks() == c.expected_io_end, std::string("IO OUT ") + c.label + " end tick",
                   "got " + std::to_string(cpu.get_ticks()));
             check(cpu.get_bus()->out_calls.size() == 1 &&
-                  std::get<2>(cpu.get_bus()->out_calls[0]) == c.expected_io_end,
+                      cpu.get_bus()->out_calls[0] == std::make_tuple(c.port, expected_out_val, c.expected_io_end),
                   std::string("IO OUT ") + c.label + " takes effect at cycle end",
-                  cpu.get_bus()->out_calls.empty() ? "no call"
-                                                   : "got " + std::to_string(std::get<2>(cpu.get_bus()->out_calls[0])));
-            check(cpu.get_bus()->io_ticks.size() == 4, std::string("IO OUT ") + c.label + " 4 t-state hooks");
+                  cpu.get_bus()->out_calls.empty()
+                      ? "no call"
+                      : "got tick=" + std::to_string(std::get<2>(cpu.get_bus()->out_calls[0])));
+            check(cpu.get_bus()->io_ticks == c.expected_io_ticks,
+                  std::string("IO OUT ") + c.label + " (port, tstate, tick) triples",
+                  format_io_ticks(cpu.get_bus()->io_ticks));
         }
     }
 
@@ -895,8 +992,9 @@ static void test_halt_and_run_step_equivalence() {
         check(cpu_step.get_R() == 0x85 && cpu_run.get_R() == 0x85,
               "HALT increments R each 4T step preserving bit 7",
               "step=" + std::to_string(cpu_step.get_R()) + " run=" + std::to_string(cpu_run.get_R()));
-        check(cpu_step.get_bus()->events == cpu_run.get_bus()->events,
-              "HALT bus events match exactly between run() and step()",
+        check(cpu_step.get_bus()->events == cpu_run.get_bus()->events &&
+                  cpu_step.get_bus()->read_calls == cpu_run.get_bus()->read_calls,
+              "HALT bus events and reads match exactly between run() and step()",
               "step=[" + format_events(cpu_step.get_bus()->events) + "] run=[" +
                   format_events(cpu_run.get_bus()->events) + "]");
     }
@@ -921,38 +1019,66 @@ static void test_halt_and_run_step_equivalence() {
         cpu_run.run(40);
         while (cpu_step.get_ticks() < 40) cpu_step.step();
 
-        auto find_irq_tick = [](const std::vector<BusEvent>& ev) -> long long {
+        auto find_cycle_tick = [](const std::vector<BusEvent>& ev, Z80::BusCycle cyc) -> long long {
             for (const auto& e : ev)
-                if (e.cycle == Z80::BusCycle::Internal) return e.tick;
+                if (e.cycle == cyc) return e.tick;
             return -1;
         };
-        long long irq_step_t = find_irq_tick(cpu_step.get_bus()->events);
-        long long irq_run_t  = find_irq_tick(cpu_run.get_bus()->events);
+        long long ack_step_t = find_cycle_tick(cpu_step.get_bus()->events, Z80::BusCycle::InterruptAck);
+        long long ack_run_t  = find_cycle_tick(cpu_run.get_bus()->events, Z80::BusCycle::InterruptAck);
+        long long int_step_t = find_cycle_tick(cpu_step.get_bus()->events, Z80::BusCycle::Internal);
+        long long int_run_t  = find_cycle_tick(cpu_run.get_bus()->events, Z80::BusCycle::Internal);
         // Tick 0: HALT (4T -> 4)
         // Tick 4: NOP  (4T -> 8)
         // Tick 8: NOP  (4T -> 12)
         // Tick 12: NOP (4T -> 16; IRQ event triggers at 15)
-        // Tick 16: IRQ M1(4T -> 20), then Internal at 20!
-        check(irq_step_t == 20 && irq_run_t == 20,
-              "IRQ requested at tick 15 during HALT accepted at tick 16 (Internal at 20) in both run() and step()",
-              "step=" + std::to_string(irq_step_t) + " run=" + std::to_string(irq_run_t));
+        // Tick 16: InterruptAck(6T -> 22), then Internal at 22!
+        check(ack_step_t == 16 && ack_run_t == 16 && int_step_t == 22 && int_run_t == 22,
+              "IRQ requested at tick 15 during HALT accepted at tick 16 (Internal at 22) in both run() and step()",
+              "step ack=" + std::to_string(ack_step_t) + " int=" + std::to_string(int_step_t) +
+                  " run ack=" + std::to_string(ack_run_t) + " int=" + std::to_string(int_run_t));
         check(cpu_step.get_ticks() == cpu_run.get_ticks() && cpu_step.get_R() == cpu_run.get_R() &&
               cpu_step.get_PC() == cpu_run.get_PC(),
               "State after HALT+IRQ matches between run() and step()");
     }
 
-    // 3. Contended HALT (PC after HALT is in 0x4000..0x7FFF)
+    // 3. Contended HALT across memory boundary (0x3FFF=HALT, 0x4000=0xA5, start t=14331, R=0xFE)
+    // Verifies dummy M1 performs actual read(0x4000)@14343 after delay, puts 0xA5 on data bus without executing,
+    // keeps PC at 0x4000, and increments R to 0x80 preserving bit 7.
     {
         RecCPU cpu;
-        init_cpu(cpu, 0x4000, {0x76, 0x00}, 0x00, 0x00);
+        init_cpu(cpu, 0x3FFF, {0x76, 0xA5}, 0x00, 0xFE); // 0xA5 = AND L (must NOT execute)
+        cpu.set_A(0xFF);
+        cpu.set_L(0x00);
         cpu.get_bus()->emulate_48k_contention = true;
-        cpu.set_ticks(14335);
-        cpu.step(); // HALT at 0x4000: +6 -> 14341, +4 -> 14345
-        cpu.step(); // Dummy NOP fetch at 0x4001: at 14345 delay +4 -> 14349, +4 -> 14353
-        check(cpu.get_ticks() == 14353, "Contended HALT applies ULA delay to dummy M1 fetch at PC",
-              "got " + std::to_string(cpu.get_ticks()));
+        cpu.set_ticks(14331);
+        cpu.get_bus()->clear_log();
+        cpu.step(); // HALT at 0x3FFF: read(0x3FFF)@14333, ends 14335, PC=0x4000, R=0xFF
+        cpu.step(); // Dummy M1 at 0x4000: +6 -> 14341, read(0x4000)@14343, ends 14345, PC=0x4000, R=0x80
+        std::vector<std::pair<uint16_t, long long>> expected_reads = {{0x3FFF, 14333}, {0x4000, 14343}};
+        std::vector<BusEvent> expected_events = {
+            {Z80::BusCycle::OpcodeFetch, 0x3FFF, 14331},
+            {Z80::BusCycle::OpcodeFetch, 0x4000, 14335},
+        };
+        check(cpu.get_bus()->events == expected_events &&
+                  cpu.get_bus()->read_calls == expected_reads &&
+                  cpu.get_ticks() == 14345 &&
+                  cpu.get_PC() == 0x4000 &&
+                  cpu.get_R() == 0x80 &&
+                  cpu.get_data_bus() == 0xA5 &&
+                  cpu.get_A() == 0xFF &&
+                  cpu.is_halted(),
+              "Contended HALT boundary read(0x4000)@14343, data_bus=0xA5, not executed, R=0x80",
+              format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls) +
+                  " | data_bus=" + std::to_string(cpu.get_data_bus()) + " R=" + std::to_string(cpu.get_R()));
     }
 }
+
+// Explicit instantiations ensure legacy and partial-hook buses compile cleanly as full class templates.
+template class Z80::CPU<Z80::StandardBus>;
+template class Z80::CPU<LegacyBus>;
+template class Z80::CPU<OnlyCycleBus>;
+template class Z80::CPU<OnlyIoTickBus>;
 
 static void test_compile_time_compatibility() {
     // Legacy bus with neither hook
@@ -972,16 +1098,22 @@ static void test_compile_time_compatibility() {
         cpu.step();
         check(cpu.get_bus()->count == 1 && cpu.get_ticks() == 4, "OnlyCycleBus compiles and receives NOP fetch");
     }
-    // Bus with only before_io_tstate
+    // Bus with only before_io_tstate (both IN and OUT)
     {
         Z80::CPU<OnlyIoTickBus> cpu;
         cpu.reset();
         cpu.get_bus()->ram[0x0000] = 0xDB; // IN A,(0x00)
         cpu.get_bus()->ram[0x0001] = 0x00;
+        cpu.get_bus()->ram[0x0002] = 0xD3; // OUT (0x00),A
+        cpu.get_bus()->ram[0x0003] = 0x00;
         cpu.step();
         std::vector<uint8_t> expected = {0, 1, 2, 3};
         check(cpu.get_bus()->seen == expected && cpu.get_ticks() == 11,
-              "OnlyIoTickBus compiles and receives tstates 0..3");
+              "OnlyIoTickBus IN compiles and receives tstates 0..3");
+        cpu.get_bus()->seen.clear();
+        cpu.step();
+        check(cpu.get_bus()->seen == expected && cpu.get_ticks() == 22,
+              "OnlyIoTickBus OUT compiles and receives tstates 0..3");
     }
 }
 

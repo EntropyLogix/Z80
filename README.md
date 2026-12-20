@@ -168,19 +168,21 @@ enum class BusCycle : uint8_t {
     MemoryWrite,  // Memory write (3 T-states; notified at T1, before write)
     IORead,       // I/O read (4 T-states; notified at T1)
     IOWrite,      // I/O write (4 T-states; notified at T1)
-    Internal      // Single internal T-state with the active bus address (e.g. IR, PC+k, HL, DE, BC, SP, IX/IY+d)
+    Internal,     // Single internal T-state with the active bus address (e.g. IR, PC+k, HL, DE, BC, SP, IX/IY+d)
+    InterruptAck  // Maskable IRQ acknowledge (6 T-states including 2 wait states before refresh; notified at T1 with PC, no memory read)
 };
 ```
 
 | Optional Method | Description |
 | :--- | :--- |
-| `void before_bus_cycle(Z80::BusCycle cycle, uint16_t address)` | Called at the start of every bus cycle (T1 for `OpcodeFetch`, `MemoryRead`, `MemoryWrite`, `IORead`, `IOWrite`, and before each `Internal` T-state). `address` is the address currently on the bus. The bus may call `cpu->add_ticks(delay)` to insert wait/delay T-states before the cycle proceeds. |
+| `void before_bus_cycle(Z80::BusCycle cycle, uint16_t address)` | Called at the start of every bus cycle (T1 for `OpcodeFetch`, `InterruptAck`, `MemoryRead`, `MemoryWrite`, `IORead`, `IOWrite`, and before each `Internal` T-state). `address` is the address currently on the bus. The bus may call `cpu->add_ticks(delay)` to insert wait/delay T-states before the cycle proceeds. |
 | `void before_io_tstate(uint16_t port, uint8_t tstate)` | Called before each of the 4 T-states (`tstate` = `0, 1, 2, 3`) of an `IORead` or `IOWrite` cycle (with `tstate == 0` right after `before_bus_cycle` at T1). The bus may call `cpu->add_ticks(delay)` to insert per-T-state delays matching patterns such as `N:1, C:3`, `N:4`, `C:1, C:3`, or `C:1, C:1, C:1, C:1`. When implementing both hooks, handle I/O delays in `before_io_tstate` (and ignore `IORead`/`IOWrite` for delay purposes in `before_bus_cycle`) to avoid applying T1 delays twice. |
 
 **HALT and Interrupt Cycle Behavior:**
 
-*   While halted, both `run()` and `step()` advance in 4-T-state steps, issuing an `OpcodeFetch` notification at `PC` (the byte following `HALT`, without incrementing `PC`) and incrementing the lower 7 bits of `R` (preserving bit 7) on each step. As a result, `run()` and `step()` observe interrupts on the exact same T-state.
-*   Interrupt acceptance runs an M1 cycle at `PC` (incrementing `R`, preserving bit 7), followed by internal `IR` T-states and stack writes (total 11 T-states for `NMI`, 13 for `IM 0`/`IM 1`, 19 for `IM 2` including the vector table read).
+*   While halted, both `run()` and `step()` advance in nominal 4-T-state steps (extended by any delay ticks inserted via `before_bus_cycle(OpcodeFetch, PC)`), issuing an `OpcodeFetch` notification at `PC` (the byte following `HALT`), calling `bus->read(PC)` after T1/T2 and any delay while ignoring the fetched byte and keeping `PC` unchanged, and incrementing the lower 7 bits of `R` (preserving bit 7) on each step. As a result, `run()` and `step()` observe interrupts on the exact same T-state.
+*   `NMI` acceptance runs a 4-T-state `OpcodeFetch` cycle at `PC` (calling `bus->read(PC)` after T1/T2 and any delay, ignoring the byte, incrementing `R` while preserving bit 7), followed by 1 `Internal(IR)` T-state and two `MemoryWrite` stack pushes (`SP-1`, `SP-2`), totaling 11 T-states without delays.
+*   Maskable `IRQ` acceptance (`IM 0` `RST`, `IM 1`, `IM 2`) runs a distinct 6-T-state `InterruptAck` cycle at `PC` (its two built-in wait states are part of that cycle, before refresh/incrementing `R`, and are not emitted as `Internal` notifications; no memory read occurs). It is followed by 1 `Internal(IR)` T-state, two `MemoryWrite` stack pushes (`SP-1`, `SP-2`), and for `IM 2` two `MemoryRead` vector table reads (`vec`, `vec+1`), totaling 13 T-states for `IM 0` (`RST`) / `IM 1` and 19 T-states for `IM 2` without delays. Any cycle-specific delay policy belongs to the bus implementation rather than the CPU core.
 
 **Default Implementation (`Z80::StandardBus`):**
 Provides a simple 64KB RAM space (`std::vector<uint8_t>`). `read`/`write` operations access this internal RAM, `in` operations always return `0xFF`, and `out` operations do nothing. This is useful for basic testing.
