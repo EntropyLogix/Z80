@@ -72,6 +72,7 @@ This section details the primary public methods for controlling and interacting 
 | :--- | :--- |
 | `long long run(long long ticks_limit)` | Runs the emulation until the internal T-state counter (`m_ticks`) reaches `ticks_limit`. Returns the number of ticks executed. |
 | `int step()` | Executes a single Z80 instruction and returns the number of T-states it took. |
+| `bool accept_pending_interrupt()` | Accepts a pending `NMI` or maskable `IRQ` using the same priority and conditions as `step()` (`NMI` before `IRQ`; `IRQ` is inhibited immediately after `EI`), without executing the following instruction or a `HALT` cycle. Returns `true` if an interrupt was accepted (clearing `halted`, pushing `PC`, updating `PC`, `WZ`, `R`, `IFF1`, `IFF2`, ticks, and bus cycles identically to `step()`), or `false` with no state changes (including leaving `EI_executed` unchanged) and zero ticks added if nothing is accepted. Does not change `step()` or `run()`. |
 | `void reset()` | Resets all CPU registers, flags, and internal state to their power-on defaults (e.g., PC to `0x0000`, SP to `0xFFFF`). |
 | `void request_interrupt(uint8_t data)` | Signals a maskable interrupt (IRQ) request. The `data` byte is used for interrupt mode 0. The interrupt will be handled on the next instruction cycle if IFF1 is enabled. |
 | `void request_NMI()` | Signals a non-maskable interrupt (NMI) request. This interrupt is always handled, regardless of the IFF1 flag state. |

@@ -144,6 +144,7 @@ public:
     };
     virtual long long run(long long ticks_limit) = 0;
     virtual int step() = 0;
+    virtual bool accept_pending_interrupt() = 0;
     virtual void reset() = 0;
     virtual void request_interrupt(uint8_t data) = 0;
     virtual void request_NMI() = 0;
@@ -340,6 +341,17 @@ public:
     }
     int step() override {
         return operate<OperateMode::SingleStep>(0);
+    }
+    bool accept_pending_interrupt() override {
+        if (is_NMI_pending()) {
+            handle_NMI();
+            return true;
+        }
+        if (!is_EI_executed() && is_IRQ_pending()) {
+            handle_IRQ();
+            return true;
+        }
+        return false;
     }
     void reset() override {
         set_AF(0);

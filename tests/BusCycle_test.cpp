@@ -1117,11 +1117,471 @@ static void test_compile_time_compatibility() {
     }
 }
 
+static bool states_equal(const Z80::ICPU::State& a, const Z80::ICPU::State& b) {
+    return a.m_AF.w == b.m_AF.w && a.m_BC.w == b.m_BC.w && a.m_DE.w == b.m_DE.w && a.m_HL.w == b.m_HL.w &&
+           a.m_IX.w == b.m_IX.w && a.m_IY.w == b.m_IY.w && a.m_SP.w == b.m_SP.w && a.m_PC.w == b.m_PC.w &&
+           a.m_AFp.w == b.m_AFp.w && a.m_BCp.w == b.m_BCp.w && a.m_DEp.w == b.m_DEp.w && a.m_HLp.w == b.m_HLp.w &&
+           a.m_WZ.w == b.m_WZ.w && a.m_I == b.m_I && a.m_R == b.m_R && a.m_Q == b.m_Q &&
+           a.m_IFF1 == b.m_IFF1 && a.m_IFF2 == b.m_IFF2 && a.m_halted == b.m_halted &&
+           a.m_NMI_pending == b.m_NMI_pending && a.m_IRQ_request == b.m_IRQ_request &&
+           a.m_EI_executed == b.m_EI_executed && a.m_RETI_signaled == b.m_RETI_signaled &&
+           a.m_IRQ_data == b.m_IRQ_data && a.m_flags_modified == b.m_flags_modified &&
+           a.m_IRQ_mode == b.m_IRQ_mode && a.m_index_mode == b.m_index_mode && a.m_ticks == b.m_ticks;
+}
+
+struct TraceDebugger {
+    int before_step_calls = 0;
+    int after_step_calls = 0;
+    int before_nmi_calls = 0;
+    int after_nmi_calls = 0;
+    int before_irq_calls = 0;
+    int after_irq_calls = 0;
+
+    template <typename T> void connect(const T*) {}
+    void reset() { *this = TraceDebugger{}; }
+    void before_step() { ++before_step_calls; }
+    void after_step() { ++after_step_calls; }
+    void before_NMI() { ++before_nmi_calls; }
+    void after_NMI() { ++after_nmi_calls; }
+    void before_IRQ() { ++before_irq_calls; }
+    void after_IRQ() { ++after_irq_calls; }
+};
+
+static void test_accept_pending_interrupt() {
+    using BC = Z80::BusCycle;
+    const uint16_t PC = 0x1234;
+    const uint16_t SP = 0xC000;
+    const uint8_t I = 0x40;
+    const uint8_t R = 0x85; // high bit set to verify bit-7 preservation
+    const uint16_t IR1 = ir_after(I, R, 1);
+
+    // 1. NMI acceptance (normal and from HALT): handler instruction must not execute
+    for (bool halted : {false, true}) {
+        for (bool iff1 : {false, true}) {
+            RecCPU cpu;
+            init_cpu(cpu, PC, {0xA5}, I, R); // 0xA5 = AND L (must NOT execute)
+            cpu.set_SP(SP);
+            cpu.set_A(0xFF);
+            cpu.set_L(0x00);
+            cpu.set_IFF1(iff1);
+            cpu.set_IFF2(!iff1);
+            cpu.set_halted(halted);
+            cpu.get_bus()->ram[0x0066] = 0x3E; // LD A, 0x99 (must NOT execute)
+            cpu.get_bus()->ram[0x0067] = 0x99;
+            cpu.request_NMI();
+            cpu.get_bus()->clear_log();
+
+            Z80::ICPU* icpu = &cpu;
+            bool accepted = icpu->accept_pending_interrupt();
+
+            auto expected = build_expected({
+                {BC::OpcodeFetch, PC, 4},
+                {BC::Internal, IR1, 1},
+                {BC::MemoryWrite, 0xBFFF, 3},
+                {BC::MemoryWrite, 0xBFFE, 3}
+            });
+            std::vector<std::pair<uint16_t, long long>> expected_reads = {{PC, 2}};
+            std::string tag = std::string("accept NMI (halted=") + (halted ? "1" : "0") +
+                              ", iff1=" + (iff1 ? "1" : "0") + ")";
+            check(accepted && cpu.get_PC() == 0x0066 && cpu.get_WZ() == 0x0066 &&
+                      cpu.get_SP() == 0xBFFE && cpu.get_R() == 0x86 &&
+                      cpu.get_IFF1() == false && cpu.get_IFF2() == iff1 &&
+                      !cpu.is_NMI_pending() && !cpu.is_halted() &&
+                      cpu.get_ticks() == 11 && cpu.get_A() == 0xFF &&
+                      cpu.get_bus()->ram[0xBFFF] == 0x12 && cpu.get_bus()->ram[0xBFFE] == 0x34 &&
+                      cpu.get_bus()->events == expected && cpu.get_bus()->read_calls == expected_reads,
+                  tag, format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
+        }
+    }
+
+    // 2. IRQ IM 0 (RST 10H), normal and from HALT
+    for (bool halted : {false, true}) {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_A(0xAA);
+        cpu.set_IFF1(true);
+        cpu.set_IFF2(false);
+        cpu.set_IRQ_mode(0);
+        cpu.set_halted(halted);
+        cpu.get_bus()->ram[0x0010] = 0x3E; // LD A, 0x55 (must NOT execute)
+        cpu.get_bus()->ram[0x0011] = 0x55;
+        cpu.request_interrupt(0xD7); // RST 10H
+        cpu.get_bus()->clear_log();
+
+        bool accepted = cpu.accept_pending_interrupt();
+
+        auto expected = build_expected({
+            {BC::InterruptAck, PC, 6},
+            {BC::Internal, IR1, 1},
+            {BC::MemoryWrite, 0xBFFF, 3},
+            {BC::MemoryWrite, 0xBFFE, 3}
+        });
+        std::string tag = std::string("accept IRQ IM 0 (halted=") + (halted ? "1" : "0") + ")";
+        check(accepted && cpu.get_PC() == 0x0010 && cpu.get_WZ() == 0x0010 &&
+                  cpu.get_SP() == 0xBFFE && cpu.get_R() == 0x86 &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == true &&
+                  !cpu.is_IRQ_requested() && !cpu.is_halted() &&
+                  cpu.get_ticks() == 13 && cpu.get_A() == 0xAA &&
+                  cpu.get_bus()->ram[0xBFFF] == 0x12 && cpu.get_bus()->ram[0xBFFE] == 0x34 &&
+                  cpu.get_bus()->events == expected && cpu.get_bus()->read_calls.empty(),
+              tag, format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
+    }
+
+    // 3. IRQ IM 1, normal and from HALT
+    for (bool halted : {false, true}) {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_A(0xAB);
+        cpu.set_IFF1(true);
+        cpu.set_IFF2(false);
+        cpu.set_IRQ_mode(1);
+        cpu.set_halted(halted);
+        cpu.get_bus()->ram[0x0038] = 0x3E; // LD A, 0x77 (must NOT execute)
+        cpu.get_bus()->ram[0x0039] = 0x77;
+        cpu.request_interrupt(0xFF);
+        cpu.get_bus()->clear_log();
+
+        bool accepted = cpu.accept_pending_interrupt();
+
+        auto expected = build_expected({
+            {BC::InterruptAck, PC, 6},
+            {BC::Internal, IR1, 1},
+            {BC::MemoryWrite, 0xBFFF, 3},
+            {BC::MemoryWrite, 0xBFFE, 3}
+        });
+        std::string tag = std::string("accept IRQ IM 1 (halted=") + (halted ? "1" : "0") + ")";
+        check(accepted && cpu.get_PC() == 0x0038 && cpu.get_WZ() == 0x0038 &&
+                  cpu.get_SP() == 0xBFFE && cpu.get_R() == 0x86 &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == true &&
+                  !cpu.is_IRQ_requested() && !cpu.is_halted() &&
+                  cpu.get_ticks() == 13 && cpu.get_A() == 0xAB &&
+                  cpu.get_bus()->ram[0xBFFF] == 0x12 && cpu.get_bus()->ram[0xBFFE] == 0x34 &&
+                  cpu.get_bus()->events == expected && cpu.get_bus()->read_calls.empty(),
+              tag, format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
+    }
+
+    // 4. IRQ IM 2, normal and from HALT
+    for (bool halted : {false, true}) {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_A(0xAC);
+        cpu.set_IFF1(true);
+        cpu.set_IFF2(false);
+        cpu.set_IRQ_mode(2);
+        cpu.set_halted(halted);
+        cpu.get_bus()->ram[0x4004] = 0x78;
+        cpu.get_bus()->ram[0x4005] = 0x56;
+        cpu.get_bus()->ram[0x5678] = 0x3E; // LD A, 0x33 (must NOT execute)
+        cpu.get_bus()->ram[0x5679] = 0x33;
+        cpu.request_interrupt(0x04);
+        cpu.get_bus()->clear_log();
+
+        bool accepted = cpu.accept_pending_interrupt();
+
+        auto expected = build_expected({
+            {BC::InterruptAck, PC, 6},
+            {BC::Internal, IR1, 1},
+            {BC::MemoryWrite, 0xBFFF, 3},
+            {BC::MemoryWrite, 0xBFFE, 3},
+            {BC::MemoryRead, 0x4004, 3},
+            {BC::MemoryRead, 0x4005, 3}
+        });
+        std::vector<std::pair<uint16_t, long long>> expected_reads = {{0x4004, 15}, {0x4005, 18}};
+        std::string tag = std::string("accept IRQ IM 2 (halted=") + (halted ? "1" : "0") + ")";
+        check(accepted && cpu.get_PC() == 0x5678 && cpu.get_WZ() == 0x5678 &&
+                  cpu.get_SP() == 0xBFFE && cpu.get_R() == 0x86 &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == true &&
+                  !cpu.is_IRQ_requested() && !cpu.is_halted() &&
+                  cpu.get_ticks() == 19 && cpu.get_A() == 0xAC &&
+                  cpu.get_bus()->ram[0xBFFF] == 0x12 && cpu.get_bus()->ram[0xBFFE] == 0x34 &&
+                  cpu.get_bus()->events == expected && cpu.get_bus()->read_calls == expected_reads,
+              tag, format_events(cpu.get_bus()->events) + " | " + format_reads(cpu.get_bus()->read_calls));
+    }
+
+    // 5. No-op cases: no interrupt (normal/halted), IRQ with IFF1=0 (normal/halted), immediately after EI
+    auto check_no_effect = [](RecCPU& cpu, const std::string& label) {
+        cpu.get_bus()->clear_log();
+        auto before_state = cpu.save_state();
+        auto before_ram = cpu.get_bus()->ram;
+        bool accepted = cpu.accept_pending_interrupt();
+        auto after_state = cpu.save_state();
+        check(!accepted && states_equal(before_state, after_state) &&
+                  cpu.get_bus()->ram == before_ram &&
+                  cpu.get_bus()->events.empty() && cpu.get_bus()->read_calls.empty(),
+              label);
+    };
+
+    for (bool halted : {false, true}) {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_IFF1(true);
+        cpu.set_halted(halted);
+        check_no_effect(cpu, std::string("accept no-op without interrupt (halted=") + (halted ? "1" : "0") + ")");
+    }
+    for (bool halted : {false, true}) {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_IFF1(false);
+        cpu.set_IRQ_mode(1);
+        cpu.set_halted(halted);
+        cpu.request_interrupt(0xFF);
+        check_no_effect(cpu, std::string("accept no-op IRQ with IFF1=0 (halted=") + (halted ? "1" : "0") + ")");
+    }
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0xFB, 0x00}, I, R); // EI; NOP
+        cpu.set_IRQ_mode(1);
+        cpu.step(); // executes EI -> IFF1=true, EI_executed=true
+        cpu.request_interrupt(0xFF);
+        check(cpu.is_EI_executed() && cpu.get_IFF1(), "precondition: EI sets IFF1 and EI_executed");
+        check_no_effect(cpu, "accept no-op immediately after EI leaves EI_executed intact and adds no ticks");
+    }
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0xFB, 0x00}, I, R); // EI; NOP (no IRQ requested)
+        cpu.step();
+        check(cpu.is_EI_executed(), "precondition: EI sets EI_executed without IRQ");
+        check_no_effect(cpu, "accept no-op after EI without IRQ leaves EI_executed intact");
+    }
+
+    // 6. Priority: NMI takes precedence over IRQ (normal, halted, and after EI)
+    for (bool halted : {false, true}) {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_IFF2(false);
+        cpu.set_IRQ_mode(1);
+        cpu.set_halted(halted);
+        cpu.get_bus()->ram[0x0066] = 0x3E; // LD A, 0x11 (must NOT execute)
+        cpu.get_bus()->ram[0x0067] = 0x11;
+        cpu.request_interrupt(0xFF);
+        cpu.request_NMI();
+        cpu.get_bus()->clear_log();
+
+        bool accepted = cpu.accept_pending_interrupt();
+        std::string tag = std::string("NMI takes priority over IRQ (halted=") + (halted ? "1" : "0") + ")";
+        check(accepted && cpu.get_PC() == 0x0066 && cpu.get_ticks() == 11 &&
+                  !cpu.is_NMI_pending() && cpu.is_IRQ_requested() &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == true &&
+                  !cpu.is_halted() && cpu.get_A() == 0x33,
+              tag);
+    }
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0xFB, 0x00}, I, R); // EI; NOP
+        cpu.set_SP(SP);
+        cpu.set_IRQ_mode(1);
+        cpu.step(); // EI
+        cpu.request_interrupt(0xFF);
+        cpu.request_NMI();
+        cpu.get_bus()->clear_log();
+
+        bool accepted = cpu.accept_pending_interrupt();
+        check(accepted && cpu.get_PC() == 0x0066 && cpu.get_ticks() == 15 &&
+                  !cpu.is_NMI_pending() && cpu.is_IRQ_requested() &&
+                  cpu.get_IFF1() == false && cpu.get_IFF2() == true &&
+                  cpu.is_EI_executed() == true,
+              "NMI accepted immediately after EI (matches operate() NMI-first order)");
+    }
+
+    // 7. Equivalence: accept_pending_interrupt() followed by step() matches direct step()
+    auto assert_equiv = [](const std::string& label,
+                           const std::function<void(RecCPU&)>& setup,
+                           bool expect_accepted) {
+        RecCPU a, b;
+        setup(a);
+        setup(b);
+        a.get_bus()->clear_log();
+        b.get_bus()->clear_log();
+
+        bool accepted = a.accept_pending_interrupt();
+        a.step();
+        b.step();
+
+        auto sa = a.save_state();
+        auto sb = b.save_state();
+        check(accepted == expect_accepted &&
+                  states_equal(sa, sb) &&
+                  a.get_ticks() == b.get_ticks() &&
+                  a.get_bus()->events == b.get_bus()->events &&
+                  a.get_bus()->read_calls == b.get_bus()->read_calls &&
+                  a.get_bus()->ram == b.get_bus()->ram,
+              label,
+              format_events(a.get_bus()->events) + " vs " + format_events(b.get_bus()->events));
+    };
+
+    assert_equiv("equiv: NMI (normal)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.get_bus()->ram[0x0066] = 0x3C; // INC A
+        cpu.request_NMI();
+    }, true);
+    assert_equiv("equiv: NMI (halted)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_halted(true);
+        cpu.get_bus()->ram[0x0066] = 0x3C;
+        cpu.request_NMI();
+    }, true);
+    assert_equiv("equiv: IRQ IM 0 (normal)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(0);
+        cpu.get_bus()->ram[0x0010] = 0x3C;
+        cpu.request_interrupt(0xD7);
+    }, true);
+    assert_equiv("equiv: IRQ IM 0 (halted)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(0);
+        cpu.set_halted(true);
+        cpu.get_bus()->ram[0x0010] = 0x3C;
+        cpu.request_interrupt(0xD7);
+    }, true);
+    assert_equiv("equiv: IRQ IM 1 (normal)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(1);
+        cpu.get_bus()->ram[0x0038] = 0x3C;
+        cpu.request_interrupt(0xFF);
+    }, true);
+    assert_equiv("equiv: IRQ IM 1 (halted)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(1);
+        cpu.set_halted(true);
+        cpu.get_bus()->ram[0x0038] = 0x3C;
+        cpu.request_interrupt(0xFF);
+    }, true);
+    assert_equiv("equiv: IRQ IM 2 (normal)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(2);
+        cpu.get_bus()->ram[0x4004] = 0x78;
+        cpu.get_bus()->ram[0x4005] = 0x56;
+        cpu.get_bus()->ram[0x5678] = 0x3C;
+        cpu.request_interrupt(0x04);
+    }, true);
+    assert_equiv("equiv: IRQ IM 2 (halted)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(2);
+        cpu.set_halted(true);
+        cpu.get_bus()->ram[0x4004] = 0x78;
+        cpu.get_bus()->ram[0x4005] = 0x56;
+        cpu.get_bus()->ram[0x5678] = 0x3C;
+        cpu.request_interrupt(0x04);
+    }, true);
+    assert_equiv("equiv: NMI + IRQ both pending", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(1);
+        cpu.get_bus()->ram[0x0066] = 0x3C;
+        cpu.request_interrupt(0xFF);
+        cpu.request_NMI();
+    }, true);
+    assert_equiv("equiv: no pending interrupt (normal instruction)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x3E, 0x42}, I, R); // LD A, 0x42
+    }, false);
+    assert_equiv("equiv: no pending interrupt (halted cycle)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x00}, I, R);
+        cpu.set_halted(true);
+    }, false);
+    assert_equiv("equiv: IRQ requested with IFF1=0", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0x3C}, I, R); // INC A
+        cpu.set_IFF1(false);
+        cpu.set_IRQ_mode(1);
+        cpu.request_interrupt(0xFF);
+    }, false);
+    assert_equiv("equiv: after EI with IRQ pending (next instruction runs first)", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0xFB, 0x3C}, I, R); // EI; INC A
+        cpu.set_SP(SP);
+        cpu.set_IRQ_mode(1);
+        cpu.get_bus()->ram[0x0038] = 0x00;
+        cpu.step(); // EI
+        cpu.request_interrupt(0xFF);
+    }, false);
+    assert_equiv("equiv: after EI followed by HALT with IRQ pending", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0xFB, 0x76}, I, R); // EI; HALT
+        cpu.set_SP(SP);
+        cpu.set_IRQ_mode(1);
+        cpu.get_bus()->ram[0x0038] = 0x00;
+        cpu.step(); // EI
+        cpu.request_interrupt(0xFF);
+    }, false);
+    assert_equiv("equiv: after EI with no interrupt", [&](RecCPU& cpu) {
+        init_cpu(cpu, PC, {0xFB, 0x3C}, I, R); // EI; INC A
+        cpu.step(); // EI
+    }, false);
+
+    // 8. After EI + deferred step(), the next accept_pending_interrupt() accepts the IRQ
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0xFB, 0x3C}, I, R); // EI; INC A
+        cpu.set_SP(SP);
+        cpu.set_IRQ_mode(1);
+        cpu.get_bus()->ram[0x0038] = 0x3D; // DEC A (must NOT execute)
+        cpu.step(); // EI
+        cpu.request_interrupt(0xFF);
+        bool first = cpu.accept_pending_interrupt();
+        cpu.step(); // executes INC A, clears EI_executed
+        bool second = cpu.accept_pending_interrupt();
+        check(!first && second && cpu.get_PC() == 0x0038 && cpu.get_A() == 0x34 && !cpu.is_EI_executed(),
+              "after EI + one instruction, subsequent accept_pending_interrupt() takes IRQ");
+    }
+
+    // 9. Debugger hooks: before/after NMI/IRQ fire, before/after step do NOT fire
+    {
+        using DbgCPU = Z80::CPU<RecordingBus, Z80::StandardEvents, TraceDebugger>;
+        DbgCPU cpu;
+        cpu.reset();
+        cpu.set_PC(PC);
+        cpu.set_SP(SP);
+        cpu.set_IFF1(true);
+        cpu.set_IRQ_mode(1);
+        cpu.request_NMI();
+        cpu.get_debugger()->reset();
+        bool nmi_ok = cpu.accept_pending_interrupt();
+        check(nmi_ok && cpu.get_debugger()->before_nmi_calls == 1 && cpu.get_debugger()->after_nmi_calls == 1 &&
+                  cpu.get_debugger()->before_step_calls == 0 && cpu.get_debugger()->after_step_calls == 0,
+              "accept NMI calls before_NMI/after_NMI and not before_step/after_step");
+
+        cpu.set_IFF1(true);
+        cpu.request_interrupt(0xFF);
+        cpu.get_debugger()->reset();
+        bool irq_ok = cpu.accept_pending_interrupt();
+        check(irq_ok && cpu.get_debugger()->before_irq_calls == 1 && cpu.get_debugger()->after_irq_calls == 1 &&
+                  cpu.get_debugger()->before_step_calls == 0 && cpu.get_debugger()->after_step_calls == 0,
+              "accept IRQ calls before_IRQ/after_IRQ and not before_step/after_step");
+
+        cpu.get_debugger()->reset();
+        bool none_ok = cpu.accept_pending_interrupt();
+        check(!none_ok && cpu.get_debugger()->before_nmi_calls == 0 && cpu.get_debugger()->after_nmi_calls == 0 &&
+                  cpu.get_debugger()->before_irq_calls == 0 && cpu.get_debugger()->after_irq_calls == 0 &&
+                  cpu.get_debugger()->before_step_calls == 0 && cpu.get_debugger()->after_step_calls == 0,
+              "accept no-op calls no debugger hooks");
+    }
+}
+
 int main() {
     std::cout << "Running Z80 Bus Cycle / IO / HALT Tests...\n";
 
     test_all_table_groups();
     test_interrupt_acceptance();
+    test_accept_pending_interrupt();
     test_memory_contention_examples();
     test_io_contention_and_timing();
     test_halt_and_run_step_equivalence();
