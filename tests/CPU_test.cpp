@@ -80,133 +80,7 @@ public:
     }
 };
 
-class CallbackTestBus : public TestBus {
-public:
-    static constexpr bool has_write_next_reg = true;
-    struct NextRegWrite {
-        uint8_t reg;
-        uint8_t value;
-    };
-    std::vector<NextRegWrite> next_reg_writes;
-
-    void write_next_reg(uint8_t reg, uint8_t value) {
-        next_reg_writes.push_back({reg, value});
-    }
-
-    void clear_logs() {
-        TestBus::clear_logs();
-        next_reg_writes.clear();
-    }
-};
-
-class BoolCallbackTestBus : public TestBus {
-public:
-    int callback_calls = 0;
-
-    bool write_next_reg(uint8_t, uint8_t) {
-        callback_calls++;
-        return false;
-    }
-};
-
-class RvalueCallbackTestBus : public TestBus {
-public:
-    int callback_calls = 0;
-
-    void write_next_reg(uint8_t&&, uint8_t&&) {
-        callback_calls++;
-    }
-};
-
-class BoolParamsCallbackTestBus : public TestBus {
-public:
-    int callback_calls = 0;
-
-    void write_next_reg(bool, bool) {
-        callback_calls++;
-    }
-};
-
-class LvalueRefCallbackTestBus : public TestBus {
-public:
-    int callback_calls = 0;
-
-    void write_next_reg(uint8_t&, uint8_t&) {
-        callback_calls++;
-    }
-};
-
-class DeletedOverloadCallbackTestBus : public CallbackTestBus {
-public:
-    using CallbackTestBus::write_next_reg;
-    void write_next_reg(uint8_t&, uint8_t&) = delete;
-};
-
-class VirtualCallbackBase {
-public:
-    static constexpr bool has_write_next_reg = true;
-    struct NextRegWrite {
-        uint8_t reg;
-        uint8_t value;
-    };
-    std::vector<NextRegWrite> next_reg_writes;
-
-    void write_next_reg(uint8_t reg, uint8_t value) {
-        next_reg_writes.push_back({reg, value});
-    }
-};
-
-class VirtualCallbackTestBus : public TestBus, public virtual VirtualCallbackBase {
-public:
-    void clear_logs() {
-        TestBus::clear_logs();
-        next_reg_writes.clear();
-    }
-};
-
-class VirtualDeletedOverloadCallbackTestBus : public TestBus, public virtual VirtualCallbackBase {
-public:
-    using VirtualCallbackBase::write_next_reg;
-    void write_next_reg(uint8_t&, uint8_t&) = delete;
-
-    void clear_logs() {
-        TestBus::clear_logs();
-        next_reg_writes.clear();
-    }
-};
-
-class UnflaggedCallbackTestBus : public TestBus {
-public:
-    int callback_calls = 0;
-
-    void write_next_reg(uint8_t, uint8_t) {
-        callback_calls++;
-    }
-};
-
-class UnflaggedVirtualCallbackBase {
-public:
-    int callback_calls = 0;
-
-    void write_next_reg(uint8_t, uint8_t) {
-        callback_calls++;
-    }
-};
-
-class UnflaggedVirtualCallbackTestBus : public TestBus, public virtual UnflaggedVirtualCallbackBase {
-};
-
 using TestCPU = Z80::CPU<TestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using CallbackTestCPU = Z80::CPU<CallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using BoolCallbackTestCPU = Z80::CPU<BoolCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using RvalueCallbackTestCPU = Z80::CPU<RvalueCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using BoolParamsCallbackTestCPU = Z80::CPU<BoolParamsCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using LvalueRefCallbackTestCPU = Z80::CPU<LvalueRefCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using DeletedOverloadCallbackTestCPU = Z80::CPU<DeletedOverloadCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using VirtualCallbackTestCPU = Z80::CPU<VirtualCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using VirtualDeletedOverloadCallbackTestCPU = Z80::CPU<VirtualDeletedOverloadCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using UnflaggedCallbackTestCPU = Z80::CPU<UnflaggedCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
-using UnflaggedVirtualCallbackTestCPU = Z80::CPU<UnflaggedVirtualCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
 
 int tests_passed = 0;
 int tests_failed = 0;
@@ -473,6 +347,39 @@ void test_z80n_add_flags() {
     }
     {
         TestCPU cpu;
+        cpu.set_HL(0xFFF0);
+        cpu.set_A(0x80);
+        cpu.set_F(0xFF);
+        int t = run_one(cpu, 0x100, {0xED, 0x31});
+        check_eq(cpu.get_HL(), 0x0070, "ADD HL,A high-bit result");
+        check_f(cpu, 0xFE, "ADD HL,A high-bit clears only C");
+        check_eq(t, 8, "ADD HL,A high-bit ticks");
+        check_eq(cpu.get_PC(), 0x102u, "ADD HL,A high-bit PC");
+    }
+    {
+        TestCPU cpu;
+        cpu.set_DE(0xFFF0);
+        cpu.set_A(0x80);
+        cpu.set_F(0xFF);
+        int t = run_one(cpu, 0x100, {0xED, 0x32});
+        check_eq(cpu.get_DE(), 0x0070, "ADD DE,A high-bit result");
+        check_f(cpu, 0xFE, "ADD DE,A high-bit clears only C");
+        check_eq(t, 8, "ADD DE,A high-bit ticks");
+        check_eq(cpu.get_PC(), 0x102u, "ADD DE,A high-bit PC");
+    }
+    {
+        TestCPU cpu;
+        cpu.set_BC(0xFFF0);
+        cpu.set_A(0x80);
+        cpu.set_F(0xFF);
+        int t = run_one(cpu, 0x100, {0xED, 0x33});
+        check_eq(cpu.get_BC(), 0x0070, "ADD BC,A high-bit result");
+        check_f(cpu, 0xFE, "ADD BC,A high-bit clears only C");
+        check_eq(t, 8, "ADD BC,A high-bit ticks");
+        check_eq(cpu.get_PC(), 0x102u, "ADD BC,A high-bit PC");
+    }
+    {
+        TestCPU cpu;
         cpu.set_HL(0x1234);
         cpu.set_A(0x10);
         cpu.set_F(0xA5);
@@ -502,100 +409,22 @@ void test_z80n_add_flags() {
     }
     {
         TestCPU cpu;
+        cpu.set_DE(0xFFFC);
+        cpu.set_F(0x5B);
+        int t = run_one(cpu, 0x100, {0xED, 0x35, 0x04, 0x00});
+        check_eq(cpu.get_DE(), 0x0000, "ADD DE,nn carry-in result");
+        check_f(cpu, 0x5B, "ADD DE,nn carry-in preserves F");
+        check_eq(t, 16, "ADD DE,nn carry-in ticks");
+        check_eq(cpu.get_PC(), 0x104u, "ADD DE,nn carry-in PC");
+    }
+    {
+        TestCPU cpu;
         cpu.set_BC(0xFFFF);
         cpu.set_F(0xFF);
         int t = run_one(cpu, 0x100, {0xED, 0x36, 0x02, 0x00});
         check_eq(cpu.get_BC(), 0x0001, "ADD BC,nn wrap result");
         check_f(cpu, 0xFF, "ADD BC,nn wrap preserves F");
         check_eq(t, 16, "ADD BC,nn ticks");
-    }
-}
-
-template <typename Cpu>
-void check_nextreg_adapter_bus(const std::string& tag) {
-    {
-        Cpu cpu;
-        cpu.get_bus()->out(0x243B, 0x07);
-        cpu.get_bus()->clear_logs();
-        cpu.set_F(0xA5);
-        cpu.set_A(0xAA);
-        int t = run_one(cpu, 0x100, {0xED, 0x91, 0x10, 0x55});
-        check_eq(t, 20, tag + " r,n ticks");
-        check_eq(cpu.get_bus()->io_writes.size(), 2u, tag + " r,n write count");
-        if (cpu.get_bus()->io_writes.size() == 2) {
-            check_eq(cpu.get_bus()->io_writes[0].port, 0x243B, tag + " r,n select port");
-            check_eq(cpu.get_bus()->io_writes[0].value, 0x10, tag + " r,n select value");
-            check_eq(cpu.get_bus()->io_writes[1].port, 0x253B, tag + " r,n data port");
-            check_eq(cpu.get_bus()->io_writes[1].value, 0x55, tag + " r,n data value");
-        }
-        check_eq(cpu.get_bus()->next_reg_select, 0x10, tag + " r,n selector updates");
-        check_eq(cpu.get_bus()->next_regs[0x10], 0x55, tag + " r,n stores value");
-        check_eq(cpu.get_bus()->callback_calls, 0, tag + " r,n callback not called");
-        check_f(cpu, 0xA5, tag + " r,n preserves F");
-        check_eq(cpu.get_PC(), 0x104u, tag + " r,n PC");
-    }
-    {
-        Cpu cpu;
-        cpu.get_bus()->out(0x243B, 0x07);
-        cpu.get_bus()->clear_logs();
-        cpu.set_F(0xA5);
-        cpu.set_A(0xAA);
-        int t = run_one(cpu, 0x100, {0xED, 0x92, 0x20});
-        check_eq(t, 17, tag + " r,A ticks");
-        check_eq(cpu.get_bus()->io_writes.size(), 2u, tag + " r,A write count");
-        if (cpu.get_bus()->io_writes.size() == 2) {
-            check_eq(cpu.get_bus()->io_writes[0].port, 0x243B, tag + " r,A select port");
-            check_eq(cpu.get_bus()->io_writes[0].value, 0x20, tag + " r,A select value");
-            check_eq(cpu.get_bus()->io_writes[1].port, 0x253B, tag + " r,A data port");
-            check_eq(cpu.get_bus()->io_writes[1].value, 0xAA, tag + " r,A data value");
-        }
-        check_eq(cpu.get_bus()->next_reg_select, 0x20, tag + " r,A selector updates");
-        check_eq(cpu.get_bus()->next_regs[0x20], 0xAA, tag + " r,A stores value");
-        check_eq(cpu.get_bus()->callback_calls, 0, tag + " r,A callback not called");
-        check_f(cpu, 0xA5, tag + " r,A preserves F");
-        check_eq(cpu.get_PC(), 0x103u, tag + " r,A PC");
-    }
-}
-
-template <typename Cpu>
-void check_nextreg_callback_bus(const std::string& tag) {
-    {
-        Cpu cpu;
-        cpu.get_bus()->out(0x243B, 0x07);
-        cpu.get_bus()->clear_logs();
-        cpu.set_F(0xA5);
-        cpu.set_A(0xAA);
-        int t = run_one(cpu, 0x100, {0xED, 0x91, 0x10, 0x55});
-        check_eq(t, 20, tag + " r,n ticks");
-        check_eq(cpu.get_bus()->io_writes.size(), 0u, tag + " r,n no port writes");
-        check_eq(cpu.get_bus()->next_reg_select, 0x07, tag + " r,n selector unchanged");
-        check_eq(cpu.get_bus()->next_reg_writes.size(), 1u, tag + " r,n write count");
-        if (cpu.get_bus()->next_reg_writes.size() == 1) {
-            check_eq(cpu.get_bus()->next_reg_writes[0].reg, 0x10, tag + " r,n reg");
-            check_eq(cpu.get_bus()->next_reg_writes[0].value, 0x55, tag + " r,n value");
-        }
-        check_eq(cpu.get_bus()->next_regs.size(), 0u, tag + " r,n bypasses port map");
-        check_f(cpu, 0xA5, tag + " r,n preserves F");
-        check_eq(cpu.get_PC(), 0x104u, tag + " r,n PC");
-    }
-    {
-        Cpu cpu;
-        cpu.get_bus()->out(0x243B, 0x07);
-        cpu.get_bus()->clear_logs();
-        cpu.set_F(0xA5);
-        cpu.set_A(0xAA);
-        int t = run_one(cpu, 0x100, {0xED, 0x92, 0x20});
-        check_eq(t, 17, tag + " r,A ticks");
-        check_eq(cpu.get_bus()->io_writes.size(), 0u, tag + " r,A no port writes");
-        check_eq(cpu.get_bus()->next_reg_select, 0x07, tag + " r,A selector unchanged");
-        check_eq(cpu.get_bus()->next_reg_writes.size(), 1u, tag + " r,A write count");
-        if (cpu.get_bus()->next_reg_writes.size() == 1) {
-            check_eq(cpu.get_bus()->next_reg_writes[0].reg, 0x20, tag + " r,A reg");
-            check_eq(cpu.get_bus()->next_reg_writes[0].value, 0xAA, tag + " r,A value");
-        }
-        check_eq(cpu.get_bus()->next_regs.size(), 0u, tag + " r,A bypasses port map");
-        check_f(cpu, 0xA5, tag + " r,A preserves F");
-        check_eq(cpu.get_PC(), 0x103u, tag + " r,A PC");
     }
 }
 
@@ -640,16 +469,6 @@ void test_z80n_nextreg_paths() {
         check_f(cpu, 0xA5, "NEXTREG r,A adapter preserves F");
         check_eq(cpu.get_PC(), 0x103u, "NEXTREG r,A adapter PC");
     }
-    check_nextreg_callback_bus<CallbackTestCPU>("NEXTREG callback bus");
-    check_nextreg_callback_bus<DeletedOverloadCallbackTestCPU>("NEXTREG deleted-overload callback bus");
-    check_nextreg_callback_bus<VirtualCallbackTestCPU>("NEXTREG virtual-base callback bus");
-    check_nextreg_callback_bus<VirtualDeletedOverloadCallbackTestCPU>("NEXTREG virtual-base deleted-overload callback bus");
-    check_nextreg_adapter_bus<BoolCallbackTestCPU>("NEXTREG bool-return bus");
-    check_nextreg_adapter_bus<RvalueCallbackTestCPU>("NEXTREG rvalue-ref bus");
-    check_nextreg_adapter_bus<BoolParamsCallbackTestCPU>("NEXTREG bool-param bus");
-    check_nextreg_adapter_bus<LvalueRefCallbackTestCPU>("NEXTREG lvalue-ref bus");
-    check_nextreg_adapter_bus<UnflaggedCallbackTestCPU>("NEXTREG unflagged callback bus");
-    check_nextreg_adapter_bus<UnflaggedVirtualCallbackTestCPU>("NEXTREG unflagged virtual-base callback bus");
 }
 
 void test_z80n_ldws() {
@@ -703,6 +522,30 @@ void test_z80n_ldws() {
         check_f(cpu, 0xA8, "LDWS carry-boundary full flags");
         check_eq(t, 14, "LDWS carry-boundary ticks");
         check_eq(cpu.get_bus()->mem_writes.size(), 1u, "LDWS carry-boundary write count");
+    }
+    {
+        TestCPU cpu;
+        cpu.set_A(0x55);
+        cpu.set_HL(0x1000);
+        cpu.set_DE(0x2000);
+        cpu.set_BC(0x1234);
+        cpu.set_F(0x00);
+        cpu.get_bus()->poke(0x1000, 0x55);
+        cpu.get_bus()->poke(0x2000, 0xAA);
+        cpu.get_bus()->clear_logs();
+        int t = run_one(cpu, 0x100, {0xED, 0xA5});
+        check_eq(cpu.get_bus()->peek(0x2000), 0x55, "LDWS equal-to-A copies byte");
+        check_eq(cpu.get_bus()->mem_writes.size(), 1u, "LDWS equal-to-A write count");
+        if (cpu.get_bus()->mem_writes.size() == 1) {
+            check_eq(cpu.get_bus()->mem_writes[0].address, 0x2000, "LDWS equal-to-A write address");
+            check_eq(cpu.get_bus()->mem_writes[0].value, 0x55, "LDWS equal-to-A write value");
+        }
+        check_eq(cpu.get_HL(), 0x1001, "LDWS equal-to-A increments L only");
+        check_eq(cpu.get_DE(), 0x2100, "LDWS equal-to-A increments D only");
+        check_eq(cpu.get_BC(), 0x1234, "LDWS equal-to-A preserves BC");
+        check_f(cpu, 0x20, "LDWS equal-to-A full flags");
+        check_eq(t, 14, "LDWS equal-to-A ticks");
+        check_eq(cpu.get_PC(), 0x102u, "LDWS equal-to-A PC");
     }
 }
 
