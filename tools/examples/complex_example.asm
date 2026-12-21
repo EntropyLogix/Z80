@@ -91,7 +91,7 @@ Start:
     SWAPNIB                 ; Swap nibbles of A
     MIRROR                  ; Mirror bits of A
     BSLA DE, B              ; Barrel shift left DE by B
-    LDIRSCALE               ; LDIR with scaling
+    LDIRSCALE               ; LDIRX-compatible block copy (ED B6 does not scale)
     PUSH 0x1234             ; Push immediate 16-bit value (Z80N)
 
     ; Undocumented Z80

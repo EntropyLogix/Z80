@@ -179,6 +179,12 @@ enum class BusCycle : uint8_t {
 | `void before_bus_cycle(Z80::BusCycle cycle, uint16_t address)` | Called at the start of every bus cycle (T1 for `OpcodeFetch`, `InterruptAck`, `MemoryRead`, `MemoryWrite`, `IORead`, `IOWrite`, and before each `Internal` T-state). `address` is the address currently on the bus. The bus may call `cpu->add_ticks(delay)` to insert wait/delay T-states before the cycle proceeds. |
 | `void before_io_tstate(uint16_t port, uint8_t tstate)` | Called before each of the 4 T-states (`tstate` = `0, 1, 2, 3`) of an `IORead` or `IOWrite` cycle (with `tstate == 0` right after `before_bus_cycle` at T1). The bus may call `cpu->add_ticks(delay)` to insert per-T-state delays matching patterns such as `N:1, C:3`, `N:4`, `C:1, C:3`, or `C:1, C:1, C:1, C:1`. When implementing both hooks, handle I/O delays in `before_io_tstate` (and ignore `IORead`/`IOWrite` for delay purposes in `before_bus_cycle`) to avoid applying T1 delays twice. |
 
+**Optional Next-Register Callback (`Z80N`):**
+
+When `Z80N` is enabled and `TBus` provides `void write_next_reg(uint8_t reg, uint8_t value)`, detection is compile-time and `NEXTREG r,n` and `NEXTREG r,A` call it once with the register and value. These instructions perform no `out()` calls and do not change the register selected through port `$243B`; they still take 20 T-states (`NEXTREG r,n`) or 17 T-states (`NEXTREG r,A`).
+
+Buses without `write_next_reg` keep the compatibility adapter: `out(0x243B, reg)` followed by `out(0x253B, value)` for `NEXTREG r,n` (or `A` for `NEXTREG r,A`), which updates the `$243B` selector as before. The 20/17 T-state timing already includes the instruction cycles and does not add extra OUT-cycle ticks. The adapter is a deliberate compatibility deviation from the Next hardware, where `NEXTREG` writes the selected register directly and the selector is changed only through `$243B`.
+
 **HALT and Interrupt Cycle Behavior:**
 
 *   While halted, both `run()` and `step()` advance in nominal 4-T-state steps (extended by any delay ticks inserted via `before_bus_cycle(OpcodeFetch, PC)`), issuing an `OpcodeFetch` notification at `PC` (the byte following `HALT`), calling `bus->read(PC)` after T1/T2 and any delay while ignoring the fetched byte and keeping `PC` unchanged, and incrementing the lower 7 bits of `R` (preserving bit 7) on each step. As a result, `run()` and `step()` observe interrupts on the exact same T-state.

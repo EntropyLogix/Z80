@@ -1582,6 +1582,54 @@ static void test_accept_pending_interrupt() {
     }
 }
 
+static void test_z80n_jp_c_io_cycle() {
+    using NextRecCPU = Z80::CPU<RecordingBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
+    NextRecCPU cpu;
+    cpu.reset();
+    cpu.get_bus()->ram[0x8000] = 0xED;
+    cpu.get_bus()->ram[0x8001] = 0x98;
+    cpu.set_PC(0x8000);
+    cpu.set_BC(0xAB34);
+    cpu.set_A(0x11);
+    cpu.set_F(0xA5);
+    cpu.set_I(0x55);
+    cpu.set_R(0x10);
+    cpu.get_bus()->in_value = 0x12;
+    cpu.get_bus()->clear_log();
+
+    int ticks = cpu.step();
+
+    check(ticks == 13, "JP (C) total ticks 13", "got " + std::to_string(ticks));
+    check(cpu.get_PC() == 0x8480, "JP (C) target uses port data and post-fetch PC");
+    check(cpu.get_F() == 0xA5, "JP (C) preserves F");
+    check(cpu.get_C() == 0x34, "JP (C) preserves C");
+    check(cpu.get_bus()->in_calls.size() == 1, "JP (C) calls in once");
+    if (cpu.get_bus()->in_calls.size() == 1)
+        check(cpu.get_bus()->in_calls[0].first == 0xAB34 && cpu.get_bus()->in_calls[0].second == 11,
+              "JP (C) reads full BC port through normal I/O path",
+              "got " + std::to_string(cpu.get_bus()->in_calls[0].first) +
+                  " at " + std::to_string(cpu.get_bus()->in_calls[0].second));
+
+    int io_reads = 0;
+    bool io_port_ok = false;
+    bool memory_write_seen = false;
+    bool io_write_seen = false;
+    for (const auto& ev : cpu.get_bus()->events) {
+        if (ev.cycle == Z80::BusCycle::IORead) {
+            ++io_reads;
+            io_port_ok = (ev.address == 0xAB34);
+        }
+        if (ev.cycle == Z80::BusCycle::MemoryWrite)
+            memory_write_seen = true;
+        if (ev.cycle == Z80::BusCycle::IOWrite)
+            io_write_seen = true;
+    }
+    check(io_reads == 1 && io_port_ok, "JP (C) emits one IORead notification on port BC",
+          format_events(cpu.get_bus()->events));
+    check(!memory_write_seen && !io_write_seen, "JP (C) performs no writes",
+          format_events(cpu.get_bus()->events));
+}
+
 int main() {
     std::cout << "Running Z80 Bus Cycle / IO / HALT Tests...\n";
 
@@ -1592,6 +1640,7 @@ int main() {
     test_io_contention_and_timing();
     test_halt_and_run_step_equivalence();
     test_compile_time_compatibility();
+    test_z80n_jp_c_io_cycle();
 
     std::cout << "Tests passed: " << tests_passed << "\n";
     std::cout << "Tests failed: " << tests_failed << "\n";

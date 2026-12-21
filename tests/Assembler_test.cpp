@@ -1045,9 +1045,9 @@ TEST_CASE(Z80NInstructions) {
     // NEXTREG n, A
     ASSERT_CODE_WITH_OPTS("NEXTREG 0x10, A", {0xED, 0x92, 0x10}, config);
     // PIXELAD
-    ASSERT_CODE_WITH_OPTS("PIXELAD", {0xED, 0x93}, config);
+    ASSERT_CODE_WITH_OPTS("PIXELAD", {0xED, 0x94}, config);
     // PIXELDN
-    ASSERT_CODE_WITH_OPTS("PIXELDN", {0xED, 0x94}, config);
+    ASSERT_CODE_WITH_OPTS("PIXELDN", {0xED, 0x93}, config);
     // SETAE
     ASSERT_CODE_WITH_OPTS("SETAE", {0xED, 0x95}, config);
     // JP (C)
@@ -1074,13 +1074,37 @@ TEST_CASE(Z80NInstructionsDisabled) {
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.compilation.enable_z80n = false;
 
-    ASSERT_COMPILE_FAILS_WITH_OPTS("SWAPNIB 1", config); // Use invalid syntax to ensure it fails even if treated as label
-    ASSERT_COMPILE_FAILS_WITH_OPTS("NEXTREG 0x10, 0x20", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("PUSH 0x1234", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD HL, A", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD HL, 0x1234", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("JP (C), 0", config); // Invalid syntax
+    ASSERT_CODE_WITH_OPTS("SWAPNIB", {}, config);
+    ASSERT_CODE_WITH_OPTS("MIRROR", {}, config);
+    ASSERT_CODE_WITH_OPTS("OUTINB", {}, config);
+    ASSERT_CODE_WITH_OPTS("PIXELAD", {}, config);
+    ASSERT_CODE_WITH_OPTS("PIXELDN", {}, config);
+    ASSERT_CODE_WITH_OPTS("SETAE", {}, config);
+    ASSERT_CODE_WITH_OPTS("LDIX", {}, config);
+    ASSERT_CODE_WITH_OPTS("LDWS", {}, config);
+    ASSERT_CODE_WITH_OPTS("LDDX", {}, config);
+    ASSERT_CODE_WITH_OPTS("LDIRX", {}, config);
+    ASSERT_CODE_WITH_OPTS("LDIRSCALE", {}, config);
+    ASSERT_CODE_WITH_OPTS("LDPIRX", {}, config);
+    ASSERT_CODE_WITH_OPTS("LDDRX", {}, config);
+
     ASSERT_COMPILE_FAILS_WITH_OPTS("TEST 0xAA", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("BSLA DE, B", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("BSRA DE, B", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("BSRL DE, B", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("BSRF DE, B", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("BRLC DE, B", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("MUL D, E", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD HL, A", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD DE, A", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD BC, A", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD HL, 0x1234", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD DE, 0x1234", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD BC, 0x1234", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("PUSH 0x1234", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("NEXTREG 0x10, 0x20", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("NEXTREG 0x10, A", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("JP (C)", config);
 }
 
 TEST_CASE(Directives) {

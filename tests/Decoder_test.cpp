@@ -1503,63 +1503,126 @@ void test_more_indirect_hl(Z80::Decoder<TestMemory>& analyzer, TestMemory& memor
     }
 }
 
-void test_z80n(Z80::Decoder<TestMemory>& analyzer, TestMemory& memory) {
-    {
-        analyzer.set_options({.z80n = true});
-
-        // SWAPNIB
-        check_inst(analyzer, memory, {0xED, 0x23}, "SWAPNIB", {});
-        // MIRROR
-        check_inst(analyzer, memory, {0xED, 0x24}, "MIRROR", {});
-        // TEST n
-        check_inst(analyzer, memory, {0xED, 0x27, 0xAA}, "TEST", {"0xAA"});
-        // BSLA DE, B
-        check_inst(analyzer, memory, {0xED, 0x28}, "BSLA", {"DE", "B"});
-        // MUL D, E
-        check_inst(analyzer, memory, {0xED, 0x30}, "MUL", {"D", "E"});
-        // ADD HL, A
-        check_inst(analyzer, memory, {0xED, 0x31}, "ADD", {"HL", "A"});
-        // ADD DE, 0x1234
-        check_inst(analyzer, memory, {0xED, 0x35, 0x34, 0x12}, "ADD", {"DE", "0x1234"});
-        // PUSH 0x1234 (Big Endian in instruction)
-        check_inst(analyzer, memory, {0xED, 0x8A, 0x12, 0x34}, "PUSH", {"0x1234"});
-        // OUTINB
-        check_inst(analyzer, memory, {0xED, 0x90}, "OUTINB", {});
-        // NEXTREG 0x10, 0x20
-        check_inst(analyzer, memory, {0xED, 0x91, 0x10, 0x20}, "NEXTREG", {"0x10", "0x20"});
-        // NEXTREG 0x10, A
-        check_inst(analyzer, memory, {0xED, 0x92, 0x10}, "NEXTREG", {"0x10", "A"});
-        // PIXELAD
-        check_inst(analyzer, memory, {0xED, 0x93}, "PIXELAD", {});
-        // SETAE
-        check_inst(analyzer, memory, {0xED, 0x95}, "SETAE", {});
-        // JP (C)
-        check_inst(analyzer, memory, {0xED, 0x98}, "JP", {"(C)"});
-        // LDIX
-        check_inst(analyzer, memory, {0xED, 0xA4}, "LDIX", {});
-        // LDWS
-        check_inst(analyzer, memory, {0xED, 0xA5}, "LDWS", {});
-        // LDIRSCALE
-        check_inst(analyzer, memory, {0xED, 0xB6}, "LDIRSCALE", {});
-        // LDPIRX
-        check_inst(analyzer, memory, {0xED, 0xB7}, "LDPIRX", {});
-
-        analyzer.set_options({.z80n = false});
+std::string operand_text(const Z80::Decoder<TestMemory>::CodeLine::Operand& op) {
+    switch (op.type) {
+    case Z80::Decoder<TestMemory>::CodeLine::Operand::REG8:
+    case Z80::Decoder<TestMemory>::CodeLine::Operand::REG16:
+    case Z80::Decoder<TestMemory>::CodeLine::Operand::CONDITION:
+        return op.s_val;
+    case Z80::Decoder<TestMemory>::CodeLine::Operand::IMM8:
+    case Z80::Decoder<TestMemory>::CodeLine::Operand::PORT_IMM8:
+    case Z80::Decoder<TestMemory>::CodeLine::Operand::IMM16: {
+        std::stringstream ss;
+        ss << "0x" << std::hex << std::uppercase << op.num_val;
+        return ss.str();
     }
+    case Z80::Decoder<TestMemory>::CodeLine::Operand::MEM_REG16:
+        return "(" + op.s_val + ")";
+    case Z80::Decoder<TestMemory>::CodeLine::Operand::MEM_IMM16: {
+        std::stringstream ss;
+        ss << "(0x" << std::hex << std::uppercase << op.num_val << ")";
+        return ss.str();
+    }
+    case Z80::Decoder<TestMemory>::CodeLine::Operand::MEM_INDEXED: {
+        std::stringstream ss;
+        ss << "(" << op.base_reg << (op.offset >= 0 ? "+" : "") << std::dec << static_cast<int>(op.offset) << ")";
+        return ss.str();
+    }
+    default:
+        return "???";
+    }
+}
 
-    // --- Z80N Instructions Disabled (Disassembly) ---
-    {
-        analyzer.set_options({.z80n = false});
+void check_inst_full(Z80::Decoder<TestMemory>& analyzer, TestMemory& memory,
+                     const std::vector<uint8_t>& bytes,
+                     size_t expected_length,
+                     const std::string& expected_mnemonic,
+                     const std::vector<std::string>& expected_ops,
+                     int expected_ticks,
+                     int expected_ticks_alt) {
+    uint16_t addr = 0x1000;
+    memory.set_data(addr, bytes);
+    auto line = analyzer.parse_instruction(addr);
+    bool match = line.mnemonic == expected_mnemonic &&
+                 line.operands.size() == expected_ops.size() &&
+                 line.bytes.size() == expected_length &&
+                 std::equal(line.bytes.begin(), line.bytes.end(), bytes.begin()) &&
+                 line.ticks == expected_ticks &&
+                 line.ticks_alt == expected_ticks_alt;
+    if (match) {
+        for (size_t i = 0; i < expected_ops.size(); ++i) {
+            if (operand_text(line.operands[i]) != expected_ops[i]) {
+                match = false;
+                break;
+            }
+        }
+    }
+    if (match) {
+        tests_passed++;
+    } else {
+        tests_failed++;
+        std::cout << "FAIL: full decode expected " << expected_mnemonic;
+        for (const auto& op : expected_ops)
+            std::cout << " " << op;
+        std::cout << " len=" << expected_length << " ticks=" << expected_ticks
+                  << " alt=" << expected_ticks_alt << ", got " << line.mnemonic;
+        for (const auto& op : line.operands)
+            std::cout << " " << operand_text(op);
+        std::cout << " len=" << line.bytes.size() << " ticks=" << line.ticks
+                  << " alt=" << line.ticks_alt << "\n";
+    }
+}
 
-        // SWAPNIB (ED 23) -> NOP 0xED, 0x23
-        check_inst(analyzer, memory, {0xED, 0x23}, "NOP", {"0xED", "0x23"});
+void test_z80n(Z80::Decoder<TestMemory>& analyzer, TestMemory& memory) {
+    struct Case {
+        std::vector<uint8_t> bytes;
+        std::string mnemonic;
+        std::vector<std::string> operands;
+        int ticks;
+        int ticks_alt;
+    };
+    const std::vector<Case> cases = {
+        {{0xED, 0x23}, "SWAPNIB", {}, 8, 0},
+        {{0xED, 0x24}, "MIRROR", {}, 8, 0},
+        {{0xED, 0x27, 0xAA}, "TEST", {"0xAA"}, 11, 0},
+        {{0xED, 0x28}, "BSLA", {"DE", "B"}, 8, 0},
+        {{0xED, 0x29}, "BSRA", {"DE", "B"}, 8, 0},
+        {{0xED, 0x2A}, "BSRL", {"DE", "B"}, 8, 0},
+        {{0xED, 0x2B}, "BSRF", {"DE", "B"}, 8, 0},
+        {{0xED, 0x2C}, "BRLC", {"DE", "B"}, 8, 0},
+        {{0xED, 0x30}, "MUL", {"D", "E"}, 8, 0},
+        {{0xED, 0x31}, "ADD", {"HL", "A"}, 8, 0},
+        {{0xED, 0x32}, "ADD", {"DE", "A"}, 8, 0},
+        {{0xED, 0x33}, "ADD", {"BC", "A"}, 8, 0},
+        {{0xED, 0x34, 0x34, 0x12}, "ADD", {"HL", "0x1234"}, 16, 0},
+        {{0xED, 0x35, 0x34, 0x12}, "ADD", {"DE", "0x1234"}, 16, 0},
+        {{0xED, 0x36, 0x34, 0x12}, "ADD", {"BC", "0x1234"}, 16, 0},
+        {{0xED, 0x8A, 0x12, 0x34}, "PUSH", {"0x1234"}, 23, 0},
+        {{0xED, 0x90}, "OUTINB", {}, 16, 0},
+        {{0xED, 0x91, 0x10, 0x20}, "NEXTREG", {"0x10", "0x20"}, 20, 0},
+        {{0xED, 0x92, 0x10}, "NEXTREG", {"0x10", "A"}, 17, 0},
+        {{0xED, 0x93}, "PIXELDN", {}, 8, 0},
+        {{0xED, 0x94}, "PIXELAD", {}, 8, 0},
+        {{0xED, 0x95}, "SETAE", {}, 8, 0},
+        {{0xED, 0x98}, "JP", {"(C)"}, 13, 0},
+        {{0xED, 0xA4}, "LDIX", {}, 16, 0},
+        {{0xED, 0xA5}, "LDWS", {}, 14, 0},
+        {{0xED, 0xAC}, "LDDX", {}, 16, 0},
+        {{0xED, 0xB4}, "LDIRX", {}, 16, 21},
+        {{0xED, 0xB6}, "LDIRSCALE", {}, 16, 21},
+        {{0xED, 0xB7}, "LDPIRX", {}, 16, 21},
+        {{0xED, 0xBC}, "LDDRX", {}, 16, 21},
+    };
 
-        // NEXTREG (ED 91) -> NOP 0xED, 0x91
-        // Note: Since it's unknown, it won't consume operands.
-        check_inst(analyzer, memory, {0xED, 0x91, 0x10, 0x20}, "NOP", {"0xED", "0x91"});
-        
-        // PUSH nn (ED 8A) -> NOP 0xED, 0x8A
-        check_inst(analyzer, memory, {0xED, 0x8A, 0x12, 0x34}, "NOP", {"0xED", "0x8A"});
+    analyzer.set_options({.z80n = true});
+    for (const auto& c : cases)
+        check_inst_full(analyzer, memory, c.bytes, c.bytes.size(), c.mnemonic, c.operands, c.ticks, c.ticks_alt);
+
+    analyzer.set_options({.z80n = false});
+    for (const auto& c : cases) {
+        std::ostringstream code_ss;
+        code_ss << "0x" << std::hex << std::uppercase << static_cast<int>(c.bytes[1]);
+        check_inst_full(analyzer, memory, c.bytes, 2, "NOP", {"0xED", code_ss.str()}, 8, 0);
     }
 }
 

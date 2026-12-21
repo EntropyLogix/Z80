@@ -60,6 +60,13 @@ template <typename T>
 struct has_before_io_tstate<
     T, std::void_t<decltype(std::declval<T&>().before_io_tstate(std::declval<uint16_t>(), std::declval<uint8_t>()))>>
     : std::true_type {};
+
+template <typename T, typename = void>
+struct has_write_next_reg : std::false_type {};
+template <typename T>
+struct has_write_next_reg<
+    T, std::void_t<decltype(std::declval<T&>().write_next_reg(std::declval<uint8_t>(), std::declval<uint8_t>()))>>
+    : std::true_type {};
 } // namespace detail
 
 class ICPU {
@@ -3011,10 +3018,8 @@ private:
     void handle_opcode_0xED_0x7D_RETN() {
         handle_RETN();
     }
-    // ZX Spectrum Next specific ports
     static constexpr uint16_t PORT_NEXT_REG_SELECT = 0x243B;
     static constexpr uint16_t PORT_NEXT_REG_DATA   = 0x253B;
-    // Z80N Instructions
     void handle_opcode_0xED_0x23_SWAPNIB() {
         uint8_t a = get_A();
         set_A((a << 4) | (a >> 4));
@@ -3029,90 +3034,90 @@ private:
     void handle_opcode_0xED_0x27_TEST_n() {
         uint8_t value = fetch_next_byte();
         uint8_t result = get_A() & value;
-        Flags flags = get_F();
+        Flags flags(Flags::H);
         flags.update(Flags::S, (result & 0x80) != 0)
             .update(Flags::Z, result == 0)
-            .set(Flags::H)
             .update(Flags::PV, is_parity_even(result))
-            .clear(Flags::N)
-            .clear(Flags::C);
+            .update(Flags::X, (result & Flags::X) != 0)
+            .update(Flags::Y, (result & Flags::Y) != 0);
         set_F(flags);
     }
     void handle_opcode_0xED_0x28_BSLA_DE_B() {
         uint8_t b = get_B() & 0x1F;
-        set_DE(get_DE() << b);
+        if (b >= 16)
+            set_DE(0);
+        else
+            set_DE(static_cast<uint16_t>(get_DE() << b));
     }
     void handle_opcode_0xED_0x29_BSRA_DE_B() {
         uint8_t b = get_B() & 0x1F;
-        int16_t de = (int16_t)get_DE();
-        set_DE((uint16_t)(de >> b));
+        uint16_t de = get_DE();
+        if (b == 0)
+            return;
+        uint16_t result;
+        if (b >= 16) {
+            result = (de & 0x8000) ? 0xFFFF : 0x0000;
+        } else {
+            result = static_cast<uint16_t>(de >> b);
+            if ((de & 0x8000) != 0)
+                result |= static_cast<uint16_t>(0xFFFFu << (16 - b));
+        }
+        set_DE(result);
     }
     void handle_opcode_0xED_0x2A_BSRL_DE_B() {
         uint8_t b = get_B() & 0x1F;
-        set_DE(get_DE() >> b);
+        set_DE(b >= 16 ? 0 : static_cast<uint16_t>(get_DE() >> b));
     }
     void handle_opcode_0xED_0x2B_BSRF_DE_B() {
         uint8_t b = get_B() & 0x1F;
         uint16_t de = get_DE();
-        if (b > 0) {
-            uint16_t ones = 0xFFFF;
-            ones <<= (16 - b);
-            set_DE((de >> b) | ones);
-        }
+        if (b == 0)
+            return;
+        if (b >= 16)
+            set_DE(0xFFFF);
+        else
+            set_DE(static_cast<uint16_t>((de >> b) | static_cast<uint16_t>(0xFFFFu << (16 - b))));
     }
     void handle_opcode_0xED_0x2C_BRLC_DE_B() {
         uint8_t b = get_B() & 0x0F;
         uint16_t de = get_DE();
-        if (b > 0)
-            set_DE((de << b) | (de >> (16 - b)));
+        if (b != 0)
+            set_DE(static_cast<uint16_t>((de << b) | (de >> (16 - b))));
     }
     void handle_opcode_0xED_0x30_MUL_D_E() {
-        uint16_t result = (uint16_t)get_D() * (uint16_t)get_E();
+        uint16_t result = static_cast<uint16_t>(get_D()) * static_cast<uint16_t>(get_E());
         set_DE(result);
+    }
+    void clear_carry_flag() {
         Flags flags = get_F();
-        flags.update(Flags::C, result > 255).clear(Flags::N);
+        flags.clear(Flags::C);
         set_F(flags);
     }
     void handle_opcode_0xED_0x31_ADD_HL_A() {
-        uint16_t hl = get_HL();
-        uint16_t a = get_A();
-        uint32_t result = (uint32_t)hl + a;
-        set_HL((uint16_t)result);
-        Flags flags = get_F();
-        flags.update(Flags::C, result > 0xFFFF).update(Flags::Z, (result & 0xFFFF) == 0).update(Flags::H, ((hl & 0x0FFF) + a) > 0x0FFF).clear(Flags::N);
-        set_F(flags);
+        set_HL(static_cast<uint16_t>(get_HL() + get_A()));
+        clear_carry_flag();
     }
     void handle_opcode_0xED_0x32_ADD_DE_A() {
-        uint16_t de = get_DE();
-        uint16_t a = get_A();
-        uint32_t result = (uint32_t)de + a;
-        set_DE((uint16_t)result);
-        Flags flags = get_F();
-        flags.update(Flags::C, result > 0xFFFF).update(Flags::Z, (result & 0xFFFF) == 0).update(Flags::H, ((de & 0x0FFF) + a) > 0x0FFF).clear(Flags::N);
-        set_F(flags);
+        set_DE(static_cast<uint16_t>(get_DE() + get_A()));
+        clear_carry_flag();
     }
     void handle_opcode_0xED_0x33_ADD_BC_A() {
-        uint16_t bc = get_BC();
-        uint16_t a = get_A();
-        uint32_t result = (uint32_t)bc + a;
-        set_BC((uint16_t)result);
-        Flags flags = get_F();
-        flags.update(Flags::C, result > 0xFFFF).update(Flags::Z, (result & 0xFFFF) == 0).update(Flags::H, ((bc & 0x0FFF) + a) > 0x0FFF).clear(Flags::N);
-        set_F(flags);
+        set_BC(static_cast<uint16_t>(get_BC() + get_A()));
+        clear_carry_flag();
     }
     void handle_opcode_0xED_0x34_ADD_HL_nn() {
         uint16_t nn = fetch_next_word();
-        set_HL(add_16bit(get_HL(), nn));
+        set_HL(static_cast<uint16_t>(get_HL() + nn));
         add_ticks(2);
     }
     void handle_opcode_0xED_0x35_ADD_DE_nn() {
         uint16_t nn = fetch_next_word();
-        set_DE(add_16bit(get_DE(), nn));
+        set_DE(static_cast<uint16_t>(get_DE() + nn));
         add_ticks(2);
     }
     void handle_opcode_0xED_0x36_ADD_BC_nn() {
         uint16_t nn = fetch_next_word();
-        set_BC(add_16bit(get_BC(), nn));
+        set_BC(static_cast<uint16_t>(get_BC() + nn));
         add_ticks(2);
     }
     void handle_opcode_0xED_0x8A_PUSH_nn() {
@@ -3129,45 +3134,46 @@ private:
         set_HL(hl + 1);
         add_ticks(1);
     }
+    void next_reg_write(uint8_t reg, uint8_t value) {
+        if constexpr (detail::has_write_next_reg<TBus>::value) {
+            m_address_bus = PORT_NEXT_REG_DATA;
+            m_data_bus = value;
+            m_bus->write_next_reg(reg, value);
+        } else {
+            m_address_bus = PORT_NEXT_REG_SELECT;
+            m_data_bus = reg;
+            m_bus->out(PORT_NEXT_REG_SELECT, reg);
+            m_address_bus = PORT_NEXT_REG_DATA;
+            m_data_bus = value;
+            m_bus->out(PORT_NEXT_REG_DATA, value);
+        }
+    }
     void handle_opcode_0xED_0x91_NEXTREG_n_n() {
         uint8_t reg = fetch_next_byte();
         uint8_t val = fetch_next_byte();
-        m_address_bus = PORT_NEXT_REG_SELECT;
-        m_data_bus = reg;
-        m_bus->out(PORT_NEXT_REG_SELECT, reg);
-        m_address_bus = PORT_NEXT_REG_DATA;
-        m_data_bus = val;
-        m_bus->out(PORT_NEXT_REG_DATA, val);
-        add_ticks(3);
+        next_reg_write(reg, val);
+        add_ticks(6);
     }
     void handle_opcode_0xED_0x92_NEXTREG_n_A() {
         uint8_t reg = fetch_next_byte();
-        m_address_bus = PORT_NEXT_REG_SELECT;
-        m_data_bus = reg;
-        m_bus->out(PORT_NEXT_REG_SELECT, reg);
-        m_address_bus = PORT_NEXT_REG_DATA;
-        m_data_bus = get_A();
-        m_bus->out(PORT_NEXT_REG_DATA, get_A());
+        next_reg_write(reg, get_A());
         add_ticks(6);
     }
-    void handle_opcode_0xED_0x93_PIXELAD() {
+    void handle_opcode_0xED_0x93_PIXELDN() {
+        uint16_t hl = get_HL();
+        uint8_t h = static_cast<uint8_t>(hl >> 8);
+        uint8_t l = static_cast<uint8_t>(hl);
+        uint8_t row = static_cast<uint8_t>(((h & 0x18) << 3) | ((l & 0xE0) >> 2) | (h & 0x07));
+        uint8_t next_row = static_cast<uint8_t>(row + 1);
+        h = static_cast<uint8_t>((h & ~0x1F) | ((next_row & 0xC0) >> 3) | (next_row & 0x07));
+        l = static_cast<uint8_t>((l & 0x1F) | ((next_row & 0x38) << 2));
+        set_HL((static_cast<uint16_t>(h) << 8) | l);
+    }
+    void handle_opcode_0xED_0x94_PIXELAD() {
         uint8_t y = get_D();
         uint8_t x = get_E();
         uint8_t h = 0x40 | ((y & 0xC0) >> 3) | (y & 0x07);
         uint8_t l = ((y & 0x38) << 2) | (x >> 3);
-        set_HL(((uint16_t)h << 8) | l);
-    }
-    void handle_opcode_0xED_0x94_PIXELDN() {
-        uint16_t hl = get_HL();
-        uint8_t h = (hl >> 8);
-        uint8_t l = hl & 0xFF;
-        h++;
-        if ((h & 0x07) == 0) {
-            l += 0x20;
-            if (l >= 0x20) {
-                h -= 8;
-            }
-        }
         set_HL(((uint16_t)h << 8) | l);
     }
     void handle_opcode_0xED_0x95_SETAE() {
@@ -3175,100 +3181,82 @@ private:
         set_A(1 << (7 - (e & 7)));
     }
     void handle_opcode_0xED_0x98_JP_C() {
+        uint8_t value = io_read(get_BC());
         uint16_t pc = get_PC();
-        uint16_t target = (pc & 0xC000) | ((uint16_t)get_C() << 6);
-        set_PC(target);
-        add_ticks(5);
+        set_PC(static_cast<uint16_t>((pc & 0xC000) | (static_cast<uint16_t>(value) << 6)));
+        internal_ticks_ir_const<1>();
+    }
+    void update_block_copy_flags(uint8_t sum, uint16_t bc) {
+        Flags flags = get_F();
+        flags.clear(Flags::H | Flags::N | Flags::X | Flags::Y)
+            .update(Flags::PV, bc != 0)
+            .update(Flags::X, (sum & 0x08) != 0)
+            .update(Flags::Y, (sum & 0x02) != 0);
+        set_F(flags);
+    }
+    void execute_block_copy(bool decrement_source, bool repeat, bool masked_source) {
+        uint16_t source = masked_source
+            ? static_cast<uint16_t>((get_HL() & 0xFFF8) | (get_DE() & 0x0007))
+            : get_HL();
+        uint8_t value = read_byte(source);
+        if (value != get_A())
+            write_byte(get_DE(), value);
+        else
+            add_ticks(3);
+        if (decrement_source)
+            set_HL(static_cast<uint16_t>(get_HL() - 1));
+        else if (!masked_source)
+            set_HL(static_cast<uint16_t>(get_HL() + 1));
+        set_DE(static_cast<uint16_t>(get_DE() + 1));
+        uint16_t bc = static_cast<uint16_t>(get_BC() - 1);
+        set_BC(bc);
+        add_ticks(2);
+        if (repeat && bc != 0) {
+            uint16_t new_pc = static_cast<uint16_t>(get_PC() - 2);
+            set_PC(new_pc);
+            set_WZ(static_cast<uint16_t>(new_pc + 1));
+            add_ticks(5);
+        }
+        uint8_t sum = masked_source
+            ? static_cast<uint8_t>(static_cast<uint8_t>(bc >> 8) | value)
+            : static_cast<uint8_t>(get_A() + value);
+        update_block_copy_flags(sum, bc);
     }
     void handle_opcode_0xED_0xA4_LDIX() {
-        uint8_t value = read_byte(get_HL());
-        write_byte(get_DE(), value);
-        set_HL(get_HL() + 1);
-        set_DE(get_DE() + 1);
-        set_BC(get_BC() - 1);
-        add_ticks(2);
-        Flags flags = get_F();
-        flags.clear(Flags::N | Flags::H)
-            .update(Flags::PV, get_BC() != 0);
-        set_F(flags);
+        execute_block_copy(false, false, false);
     }
     void handle_opcode_0xED_0xA5_LDWS() {
         uint8_t value = read_byte(get_HL());
         write_byte(get_DE(), value);
-        set_L(get_L() + 1);
-        set_D(get_D() + 1);
-        add_ticks(2);
+        uint8_t d = get_D();
+        uint16_t sum = static_cast<uint16_t>(d) + 1;
+        uint8_t result = static_cast<uint8_t>(sum);
+        set_D(result);
+        set_L(static_cast<uint8_t>(get_L() + 1));
+        Flags flags(0);
+        flags.update(Flags::S, (result & 0x80) != 0)
+            .update(Flags::Z, result == 0)
+            .update(Flags::H, ((d & 0x0F) + 1) > 0x0F)
+            .update(Flags::PV, d == 0x7F)
+            .update(Flags::C, sum > 0xFF)
+            .update(Flags::X, (result & Flags::X) != 0)
+            .update(Flags::Y, (result & Flags::Y) != 0);
+        set_F(flags);
     }
     void handle_opcode_0xED_0xAC_LDDX() {
-        uint8_t value = read_byte(get_HL());
-        write_byte(get_DE(), value);
-        set_HL(get_HL() - 1);
-        set_DE(get_DE() - 1);
-        set_BC(get_BC() - 1);
-        add_ticks(2);
-        Flags flags = get_F();
-        flags.clear(Flags::N | Flags::H)
-            .update(Flags::PV, get_BC() != 0);
-        set_F(flags);
+        execute_block_copy(true, false, false);
     }
     void handle_opcode_0xED_0xB4_LDIRX() {
-        handle_opcode_0xED_0xA4_LDIX();
-        if (get_BC() != 0) {
-            uint16_t new_pc = get_PC() - 2;
-            set_PC(new_pc);
-            set_WZ(new_pc + 1);
-            add_ticks(5);
-        }
+        execute_block_copy(false, true, false);
     }
     void handle_opcode_0xED_0xB6_LDIRSCALE() {
-        uint8_t val = read_byte(get_HL());
-        write_byte(get_DE(), val);
-        set_DE(get_DE() + 1);
-        set_HL(get_HL() + get_BCp());
-        set_BC(get_BC() - 1);
-        add_ticks(2);
-        if (get_BC() != 0) {
-            uint16_t new_pc = get_PC() - 2;
-            set_PC(new_pc);
-            set_WZ(new_pc + 1);
-            add_ticks(5);
-        }
-        Flags flags = get_F();
-        flags.clear(Flags::N | Flags::H)
-             .update(Flags::PV, get_BC() != 0)
-             .update(Flags::Z, get_BC() == 0);
-        set_F(flags);
+        execute_block_copy(false, true, false);
     }
     void handle_opcode_0xED_0xB7_LDPIRX() {
-        uint8_t val = read_byte(get_HL());
-        if (val != get_A()) {
-            write_byte(get_DE(), val);
-        } else {
-            add_ticks(3);
-        }
-        set_HL(get_HL() + 1);
-        set_DE(get_DE() + 1);
-        set_BC(get_BC() - 1);
-        add_ticks(2);
-        if (get_BC() != 0) {
-            uint16_t new_pc = get_PC() - 2;
-            set_PC(new_pc);
-            set_WZ(new_pc + 1);
-            add_ticks(5);
-        }
-        Flags flags = get_F();
-        flags.clear(Flags::N | Flags::H)
-             .update(Flags::PV, get_BC() != 0);
-        set_F(flags);
+        execute_block_copy(false, true, true);
     }
     void handle_opcode_0xED_0xBC_LDDRX() {
-        handle_opcode_0xED_0xAC_LDDX();
-        if (get_BC() != 0) {
-            uint16_t new_pc = get_PC() - 2;
-            set_PC(new_pc);
-            set_WZ(new_pc + 1);
-            add_ticks(5);
-        }
+        execute_block_copy(true, true, false);
     }
     void handle_IM_0() {
         set_IRQ_mode(0);
@@ -4549,8 +4537,8 @@ private:
                     case 0x90: if constexpr (EnableNext) handle_opcode_0xED_0x90_OUTINB(); break;
                     case 0x91: if constexpr (EnableNext) handle_opcode_0xED_0x91_NEXTREG_n_n(); break;
                     case 0x92: if constexpr (EnableNext) handle_opcode_0xED_0x92_NEXTREG_n_A(); break;
-                    case 0x93: if constexpr (EnableNext) handle_opcode_0xED_0x93_PIXELAD(); break;
-                    case 0x94: if constexpr (EnableNext) handle_opcode_0xED_0x94_PIXELDN(); break;
+                    case 0x93: if constexpr (EnableNext) handle_opcode_0xED_0x93_PIXELDN(); break;
+                    case 0x94: if constexpr (EnableNext) handle_opcode_0xED_0x94_PIXELAD(); break;
                     case 0x95: if constexpr (EnableNext) handle_opcode_0xED_0x95_SETAE(); break;
                     case 0x98: if constexpr (EnableNext) handle_opcode_0xED_0x98_JP_C(); break;
                     case 0xA4: if constexpr (EnableNext) handle_opcode_0xED_0xA4_LDIX(); break;
@@ -8355,8 +8343,8 @@ public:
     void exec_OUTINB() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0x90_OUTINB>(); else add_ticks(8); }
     void exec_NEXTREG_n_n() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0x91_NEXTREG_n_n>(); else add_ticks(8); }
     void exec_NEXTREG_n_A() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0x92_NEXTREG_n_A>(); else add_ticks(8); }
-    void exec_PIXELAD() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0x93_PIXELAD>(); else add_ticks(8); }
-    void exec_PIXELDN() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0x94_PIXELDN>(); else add_ticks(8); }
+    void exec_PIXELAD() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0x94_PIXELAD>(); else add_ticks(8); }
+    void exec_PIXELDN() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0x93_PIXELDN>(); else add_ticks(8); }
     void exec_SETAE() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0x95_SETAE>(); else add_ticks(8); }
     void exec_JP_C() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0x98_JP_C>(); else add_ticks(8); }
     void exec_LDIX() { if constexpr (EnableNext) exec_ED_helper<&CPU::handle_opcode_0xED_0xA4_LDIX>(); else add_ticks(8); }

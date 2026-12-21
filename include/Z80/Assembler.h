@@ -4366,11 +4366,11 @@ protected:
                     return true;
                 }
                 if (mnemonic == "PIXELAD") {
-                    assemble({0xED, 0x93}, true);
+                    assemble({0xED, 0x94}, true);
                     return true;
                 }
                 if (mnemonic == "PIXELDN") {
-                    assemble({0xED, 0x94}, true);
+                    assemble({0xED, 0x93}, true);
                     return true;
                 }
                 if (mnemonic == "SETAE") {

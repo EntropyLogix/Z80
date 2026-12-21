@@ -2351,7 +2351,7 @@ public:
                     auto val_opt = ctx.peek_byte();
                     if (!val_opt) return to_db(line_info);
                     line_info.operands = {typename CodeLine::Operand(CodeLine::Operand::IMM8, *reg_opt), typename CodeLine::Operand(CodeLine::Operand::IMM8, *val_opt)};
-                    line_info.ticks = 17;
+                    line_info.ticks = 20;
                 }
                 break;
             case 0x92:
@@ -2365,6 +2365,13 @@ public:
                 }
                 break;
             case 0x93:
+                if (m_options.z80n) {
+                    line_info.mnemonic = "PIXELDN";
+                    line_info.type = CodeLine::Type::ALU;
+                    line_info.ticks = 8;
+                }
+                break;
+            case 0x94:
                 if (m_options.z80n) {
                     line_info.mnemonic = "PIXELAD";
                     line_info.type = CodeLine::Type::ALU;
@@ -2417,7 +2424,7 @@ public:
                 if (m_options.z80n) {
                     line_info.mnemonic = "LDWS";
                     line_info.type = CodeLine::Type::LOAD | CodeLine::Type::BLOCK;
-                    line_info.ticks = 16;
+                    line_info.ticks = 14;
                 }
                 break;
             case 0xA8:
