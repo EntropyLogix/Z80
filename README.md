@@ -181,7 +181,7 @@ enum class BusCycle : uint8_t {
 
 **Optional Next-Register Callback (`Z80N`):**
 
-When `Z80N` is enabled and `TBus` provides `void write_next_reg(uint8_t reg, uint8_t value)`, detection is compile-time and `NEXTREG r,n` and `NEXTREG r,A` call it once with the register and value. These instructions perform no `out()` calls and do not change the register selected through port `$243B`; they still take 20 T-states (`NEXTREG r,n`) or 17 T-states (`NEXTREG r,A`).
+When `Z80N` is enabled and `TBus` provides `void write_next_reg(uint8_t reg, uint8_t value)`, detection is compile-time and `NEXTREG r,n` and `NEXTREG r,A` call it once with the register and value. A method with a different return type or one that only accepts rvalue references is not treated as the callback. These instructions perform no `out()` calls and do not change the register selected through port `$243B`; they still take 20 T-states (`NEXTREG r,n`) or 17 T-states (`NEXTREG r,A`).
 
 Buses without `write_next_reg` keep the compatibility adapter: `out(0x243B, reg)` followed by `out(0x253B, value)` for `NEXTREG r,n` (or `A` for `NEXTREG r,A`), which updates the `$243B` selector as before. The 20/17 T-state timing already includes the instruction cycles and does not add extra OUT-cycle ticks. The adapter is a deliberate compatibility deviation from the Next hardware, where `NEXTREG` writes the selected register directly and the selector is changed only through `$243B`.
 

@@ -61,12 +61,15 @@ struct has_before_io_tstate<
     T, std::void_t<decltype(std::declval<T&>().before_io_tstate(std::declval<uint16_t>(), std::declval<uint8_t>()))>>
     : std::true_type {};
 
+template <typename T>
+using write_next_reg_result = decltype(
+    std::declval<T&>().write_next_reg(std::declval<uint8_t&>(), std::declval<uint8_t&>()));
+
 template <typename T, typename = void>
 struct has_write_next_reg : std::false_type {};
 template <typename T>
-struct has_write_next_reg<
-    T, std::void_t<decltype(std::declval<T&>().write_next_reg(std::declval<uint8_t>(), std::declval<uint8_t>()))>>
-    : std::true_type {};
+struct has_write_next_reg<T, std::void_t<write_next_reg_result<T>>>
+    : std::is_same<write_next_reg_result<T>, void> {};
 } // namespace detail
 
 class ICPU {

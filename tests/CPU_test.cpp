@@ -98,8 +98,29 @@ public:
     }
 };
 
+class BoolCallbackTestBus : public TestBus {
+public:
+    int callback_calls = 0;
+
+    bool write_next_reg(uint8_t, uint8_t) {
+        callback_calls++;
+        return false;
+    }
+};
+
+class RvalueCallbackTestBus : public TestBus {
+public:
+    int callback_calls = 0;
+
+    void write_next_reg(uint8_t&&, uint8_t&&) {
+        callback_calls++;
+    }
+};
+
 using TestCPU = Z80::CPU<TestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
 using CallbackTestCPU = Z80::CPU<CallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
+using BoolCallbackTestCPU = Z80::CPU<BoolCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
+using RvalueCallbackTestCPU = Z80::CPU<RvalueCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
 
 int tests_passed = 0;
 int tests_failed = 0;
@@ -307,19 +328,23 @@ void test_z80n_test_flags() {
     struct Case {
         uint8_t a;
         uint8_t n;
+        uint8_t f;
         uint8_t expected_f;
     };
     const Case cases[] = {
-        {0xF0, 0x8A, 0x90},
-        {0xFF, 0x00, 0x54},
-        {0xFF, 0x28, 0x3C},
-        {0xFF, 0x08, 0x18},
-        {0xFF, 0x20, 0x30},
+        {0xF0, 0x8A, 0xFF, 0x90},
+        {0xFF, 0x00, 0xFF, 0x54},
+        {0xFF, 0x28, 0xFF, 0x3C},
+        {0xFF, 0x08, 0xFF, 0x18},
+        {0xFF, 0x20, 0xFF, 0x30},
+        {0xFF, 0x28, 0x00, 0x3C},
+        {0xFF, 0x08, 0x00, 0x18},
+        {0xFF, 0x20, 0x00, 0x30},
     };
     for (const auto& c : cases) {
         TestCPU cpu;
         cpu.set_A(c.a);
-        cpu.set_F(0xFF);
+        cpu.set_F(c.f);
         int t = run_one(cpu, 0x100, {0xED, 0x27, c.n});
         check_eq(cpu.get_A(), c.a, "TEST preserves A");
         check_f(cpu, c.expected_f, "TEST full flags");
@@ -396,6 +421,52 @@ void test_z80n_add_flags() {
         check_eq(cpu.get_BC(), 0x0001, "ADD BC,nn wrap result");
         check_f(cpu, 0xFF, "ADD BC,nn wrap preserves F");
         check_eq(t, 16, "ADD BC,nn ticks");
+    }
+}
+
+template <typename Cpu>
+void check_nextreg_adapter_bus(const std::string& tag) {
+    {
+        Cpu cpu;
+        cpu.get_bus()->out(0x243B, 0x07);
+        cpu.get_bus()->clear_logs();
+        cpu.set_F(0xA5);
+        cpu.set_A(0x99);
+        int t = run_one(cpu, 0x100, {0xED, 0x91, 0x10, 0x55});
+        check_eq(t, 20, tag + " r,n ticks");
+        check_eq(cpu.get_bus()->io_writes.size(), 2u, tag + " r,n write count");
+        if (cpu.get_bus()->io_writes.size() == 2) {
+            check_eq(cpu.get_bus()->io_writes[0].port, 0x243B, tag + " r,n select port");
+            check_eq(cpu.get_bus()->io_writes[0].value, 0x10, tag + " r,n select value");
+            check_eq(cpu.get_bus()->io_writes[1].port, 0x253B, tag + " r,n data port");
+            check_eq(cpu.get_bus()->io_writes[1].value, 0x55, tag + " r,n data value");
+        }
+        check_eq(cpu.get_bus()->next_reg_select, 0x10, tag + " r,n selector updates");
+        check_eq(cpu.get_bus()->next_regs[0x10], 0x55, tag + " r,n stores value");
+        check_eq(cpu.get_bus()->callback_calls, 0, tag + " r,n callback not called");
+        check_f(cpu, 0xA5, tag + " r,n preserves F");
+        check_eq(cpu.get_PC(), 0x104u, tag + " r,n PC");
+    }
+    {
+        Cpu cpu;
+        cpu.get_bus()->out(0x243B, 0x07);
+        cpu.get_bus()->clear_logs();
+        cpu.set_F(0xA5);
+        cpu.set_A(0xAA);
+        int t = run_one(cpu, 0x100, {0xED, 0x92, 0x20});
+        check_eq(t, 17, tag + " r,A ticks");
+        check_eq(cpu.get_bus()->io_writes.size(), 2u, tag + " r,A write count");
+        if (cpu.get_bus()->io_writes.size() == 2) {
+            check_eq(cpu.get_bus()->io_writes[0].port, 0x243B, tag + " r,A select port");
+            check_eq(cpu.get_bus()->io_writes[0].value, 0x20, tag + " r,A select value");
+            check_eq(cpu.get_bus()->io_writes[1].port, 0x253B, tag + " r,A data port");
+            check_eq(cpu.get_bus()->io_writes[1].value, 0xAA, tag + " r,A data value");
+        }
+        check_eq(cpu.get_bus()->next_reg_select, 0x20, tag + " r,A selector updates");
+        check_eq(cpu.get_bus()->next_regs[0x20], 0xAA, tag + " r,A stores value");
+        check_eq(cpu.get_bus()->callback_calls, 0, tag + " r,A callback not called");
+        check_f(cpu, 0xA5, tag + " r,A preserves F");
+        check_eq(cpu.get_PC(), 0x103u, tag + " r,A PC");
     }
 }
 
@@ -478,6 +549,8 @@ void test_z80n_nextreg_paths() {
         check_f(cpu, 0xA5, "NEXTREG r,A callback preserves F");
         check_eq(cpu.get_PC(), 0x103u, "NEXTREG r,A callback PC");
     }
+    check_nextreg_adapter_bus<BoolCallbackTestCPU>("NEXTREG bool-return bus");
+    check_nextreg_adapter_bus<RvalueCallbackTestCPU>("NEXTREG rvalue-ref bus");
 }
 
 void test_z80n_ldws() {
@@ -490,6 +563,7 @@ void test_z80n_ldws() {
         {0x05, 0x06, 0x00},
         {0x7F, 0x80, 0x94},
         {0xFF, 0x00, 0x51},
+        {0x27, 0x28, 0x28},
     };
     for (const auto& c : cases) {
         for (int carry : {0, 1}) {
@@ -526,6 +600,7 @@ void test_z80n_pixel_instructions() {
         {0x47EF, 0x480F},
         {0x47E0, 0x4800},
         {0x5FFF, 0x401F},
+        {0xBFFF, 0xA01F},
     };
     for (const auto& c : dn_cases) {
         TestCPU cpu;
@@ -720,6 +795,28 @@ void test_z80n_block_copies() {
             check_eq(cpu.get_bus()->peek(de0), 0x08, name + " same-value target");
             check_f(cpu, 0x49, name + " same-value full flags");
         }
+        {
+            TestCPU cpu;
+            uint16_t de0 = setup(cpu, info, 0x08, 1, 0x00, 0xD3, 0x5A);
+            int t = cpu.step();
+            check_eq(t, 16, name + " S/H/N write ticks");
+            check_eq(cpu.get_bus()->mem_writes.size(), 1u, name + " S/H/N write count");
+            if (cpu.get_bus()->mem_writes.size() == 1) {
+                check_eq(cpu.get_bus()->mem_writes[0].address, de0, name + " S/H/N write address");
+                check_eq(cpu.get_bus()->mem_writes[0].value, 0x08, name + " S/H/N write value");
+            }
+            check_eq(cpu.get_bus()->peek(de0), 0x08, name + " S/H/N write target");
+            check_f(cpu, 0xC9, name + " S/H/N write full flags");
+        }
+        {
+            TestCPU cpu;
+            uint16_t de0 = setup(cpu, info, 0x08, 1, 0x08, 0xD3, 0x5A);
+            int t = cpu.step();
+            check_eq(t, 16, name + " S/H/N transparent ticks");
+            check_eq(cpu.get_bus()->mem_writes.size(), 0u, name + " S/H/N transparent no write");
+            check_eq(cpu.get_bus()->peek(de0), 0x5A, name + " S/H/N transparent target");
+            check_f(cpu, info.masked ? 0xC9 : 0xC1, name + " S/H/N transparent full flags");
+        }
     }
     for (const auto& info : infos) {
         if (!info.repeat)
@@ -749,6 +846,7 @@ void test_z80n_block_copies() {
                 src2 = 0x1001;
             }
             cpu.set_BC(2);
+            cpu.set_BCp(0x0005);
             cpu.set_A(0x02);
             cpu.set_F(0x41);
             cpu.set_HL(hl0);
@@ -765,6 +863,7 @@ void test_z80n_block_copies() {
             check_eq(cpu.get_PC(), 0x4000, name + " repeat PC rewinds");
             check_eq(cpu.get_bus()->mem_writes.size(), 0u, name + " repeat transparent first no write");
             check_eq(cpu.get_BC(), 1, name + " repeat first BC");
+            check_eq(cpu.get_BCp(), 0x0005, name + " repeat first BC' unchanged");
             check_eq(cpu.get_DE(), static_cast<uint16_t>(de0 + 1), name + " repeat first DE++");
             uint16_t hl1 = info.masked ? hl0 : (info.decrement ? static_cast<uint16_t>(hl0 - 1) : static_cast<uint16_t>(hl0 + 1));
             check_eq(cpu.get_HL(), hl1, name + " repeat first HL");
@@ -778,6 +877,7 @@ void test_z80n_block_copies() {
                 check_eq(cpu.get_bus()->mem_writes[0].value, 0x08, name + " repeat second write value");
             }
             check_eq(cpu.get_BC(), 0, name + " repeat final BC");
+            check_eq(cpu.get_BCp(), 0x0005, name + " repeat final BC' unchanged");
             check_eq(cpu.get_DE(), static_cast<uint16_t>(de0 + 2), name + " repeat final DE");
             uint16_t hl2 = info.masked ? hl0 : (info.decrement ? static_cast<uint16_t>(hl0 - 2) : static_cast<uint16_t>(hl0 + 2));
             check_eq(cpu.get_HL(), hl2, name + " repeat final HL");
@@ -812,6 +912,34 @@ void test_z80n_block_copies() {
             check_f(cpu, info.masked ? 0x6D : 0x4D, name + " BC=0 full flags");
         }
     }
+    for (const auto& info : infos) {
+        if (info.repeat)
+            continue;
+        std::string name = info.name;
+        TestCPU cpu;
+        cpu.reset();
+        cpu.set_BC(0);
+        cpu.set_A(0x00);
+        cpu.set_F(0x00);
+        uint16_t hl0 = info.decrement ? 0x1002 : 0x1000;
+        uint16_t de0 = 0x2000;
+        cpu.set_HL(hl0);
+        cpu.set_DE(de0);
+        cpu.get_bus()->poke(hl0, 0x08);
+        cpu.get_bus()->poke(de0, 0xAA);
+        load_code(cpu, 0x4000, {0xED, info.opcode});
+        cpu.get_bus()->clear_logs();
+        cpu.set_PC(0x4000);
+        int t = cpu.step();
+        check_eq(t, 16, name + " BC=0 single ticks");
+        check_eq(cpu.get_BC(), 0xFFFF, name + " BC=0 single wraps");
+        check_eq(cpu.get_PC(), 0x4002, name + " BC=0 single PC advances");
+        check_eq(cpu.get_DE(), static_cast<uint16_t>(de0 + 1), name + " BC=0 single DE++");
+        uint16_t expected_hl = info.decrement ? static_cast<uint16_t>(hl0 - 1) : static_cast<uint16_t>(hl0 + 1);
+        check_eq(cpu.get_HL(), expected_hl, name + " BC=0 single HL update");
+        check_eq(cpu.get_bus()->mem_writes.size(), 1u, name + " BC=0 single write count");
+        check_f(cpu, 0x0C, name + " BC=0 single full flags");
+    }
     {
         TestCPU cpu;
         cpu.reset();
@@ -832,6 +960,74 @@ void test_z80n_block_copies() {
         check_eq(cpu.get_HL(), 0x1000, "LDPIRX vector HL unchanged");
         check_eq(cpu.get_DE(), 0x2003, "LDPIRX vector DE++");
         check_eq(cpu.get_bus()->peek(0x2002), 0x02, "LDPIRX vector writes byte");
+    }
+    {
+        TestCPU cpu;
+        cpu.reset();
+        cpu.set_BC(1);
+        cpu.set_BCp(0x0005);
+        cpu.set_A(0x01);
+        cpu.set_F(0x00);
+        cpu.set_HL(0x1000);
+        cpu.set_DE(0x2000);
+        cpu.get_bus()->poke(0x1000, 0x08);
+        load_code(cpu, 0x4000, {0xED, 0xB6});
+        cpu.get_bus()->clear_logs();
+        cpu.set_PC(0x4000);
+        int t = cpu.step();
+        check_eq(t, 16, "LDIRSCALE zero Z ticks");
+        check_eq(cpu.get_BC(), 0, "LDIRSCALE zero Z BC");
+        check_eq(cpu.get_BCp(), 0x0005, "LDIRSCALE zero Z BC' unchanged");
+        check_eq(cpu.get_PC(), 0x4002, "LDIRSCALE zero Z PC");
+        check_eq(cpu.get_HL(), 0x1001, "LDIRSCALE zero Z HL");
+        check_eq(cpu.get_DE(), 0x2001, "LDIRSCALE zero Z DE");
+        check_f(cpu, 0x08, "LDIRSCALE zero Z full flags");
+        check_eq(cpu.get_bus()->mem_writes.size(), 1u, "LDIRSCALE zero Z write count");
+    }
+    {
+        TestCPU cpu;
+        cpu.reset();
+        cpu.set_BC(2);
+        cpu.set_A(0x00);
+        cpu.set_F(0x00);
+        cpu.set_HL(0x2003);
+        cpu.set_DE(0x3007);
+        cpu.get_bus()->poke(0x2007, 0x08);
+        cpu.get_bus()->poke(0x2000, 0x02);
+        cpu.get_bus()->poke(0x2008, 0x90);
+        cpu.get_bus()->poke(0x3007, 0xAA);
+        cpu.get_bus()->poke(0x3008, 0xAA);
+        cpu.get_bus()->poke(0x3009, 0xAA);
+        load_code(cpu, 0x4000, {0xED, 0xB7});
+        cpu.get_bus()->clear_logs();
+        cpu.set_PC(0x4000);
+        int t1 = cpu.step();
+        check_eq(t1, 21, "LDPIRX wrap first ticks");
+        check_eq(cpu.get_PC(), 0x4000, "LDPIRX wrap first PC rewind");
+        check_eq(cpu.get_HL(), 0x2003, "LDPIRX wrap first HL unchanged");
+        check_eq(cpu.get_DE(), 0x3008, "LDPIRX wrap first DE");
+        check_eq(cpu.get_bus()->mem_writes.size(), 1u, "LDPIRX wrap first write count");
+        if (cpu.get_bus()->mem_writes.size() == 1) {
+            check_eq(cpu.get_bus()->mem_writes[0].address, 0x3007, "LDPIRX wrap first write address");
+            check_eq(cpu.get_bus()->mem_writes[0].value, 0x08, "LDPIRX wrap first write value");
+        }
+        check_eq(cpu.get_bus()->mem_reads.back(), 0x2007, "LDPIRX wrap first source");
+        check_f(cpu, 0x0C, "LDPIRX wrap first full flags");
+        int t2 = cpu.step();
+        check_eq(t2, 16, "LDPIRX wrap second ticks");
+        check_eq(cpu.get_PC(), 0x4002, "LDPIRX wrap final PC");
+        check_eq(cpu.get_HL(), 0x2003, "LDPIRX wrap final HL unchanged");
+        check_eq(cpu.get_DE(), 0x3009, "LDPIRX wrap final DE");
+        check_eq(cpu.get_bus()->mem_writes.size(), 2u, "LDPIRX wrap second write count");
+        if (cpu.get_bus()->mem_writes.size() == 2) {
+            check_eq(cpu.get_bus()->mem_writes[1].address, 0x3008, "LDPIRX wrap second write address");
+            check_eq(cpu.get_bus()->mem_writes[1].value, 0x02, "LDPIRX wrap second write value");
+        }
+        check_eq(cpu.get_bus()->mem_reads.back(), 0x2000, "LDPIRX wrap second source");
+        check_eq(cpu.get_bus()->peek(0x3007), 0x08, "LDPIRX wrap first target");
+        check_eq(cpu.get_bus()->peek(0x3008), 0x02, "LDPIRX wrap second target");
+        check_eq(cpu.get_bus()->peek(0x3009), 0xAA, "LDPIRX wrap outside target unchanged");
+        check_f(cpu, 0x20, "LDPIRX wrap final full flags");
     }
 }
 
