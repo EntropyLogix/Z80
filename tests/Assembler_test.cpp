@@ -298,6 +298,46 @@ void ASSERT_COMPILE_FAILS(const std::string& asm_code) {
     ASSERT_COMPILE_FAILS_WITH_OPTS(asm_code, config);
 }
 
+void CHECK_TEST(bool condition, const std::string& name) {
+    if (condition)
+        tests_passed++;
+    else {
+        std::cerr << "Assertion failed: " << name << "\n";
+        tests_failed++;
+    }
+}
+
+void ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS(const std::string& asm_code, const Z80::Assembler<Z80::StandardBus>::Config& config, const std::string& expected_message) {
+    Z80::StandardBus bus;
+    MockFileProvider file_provider;
+    file_provider.add_source("main.asm", asm_code);
+    Z80::Assembler<Z80::StandardBus> assembler(&bus, &file_provider, config);
+    bool success = true;
+    std::string error;
+    try {
+        assembler.compile("main.asm", 0x0000);
+    } catch (const std::runtime_error& e) {
+        success = false;
+        error = e.what();
+    }
+    if (success) {
+        std::cerr << "Failing code:\n---\n" << asm_code << "\n---\n";
+        std::cerr << "Assertion failed: Compilation succeeded but was expected to fail with '" << expected_message << "'.\n";
+        tests_failed++;
+    } else if (error.find(expected_message) == std::string::npos) {
+        std::cerr << "Failing code:\n---\n" << asm_code << "\n---\n";
+        std::cerr << "Assertion failed: Expected error containing '" << expected_message << "', got: " << error << "\n";
+        tests_failed++;
+    } else {
+        tests_passed++;
+    }
+}
+
+void ASSERT_COMPILE_FAILS_WITH_MESSAGE(const std::string& asm_code, const std::string& expected_message) {
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS(asm_code, config, expected_message);
+}
+
 template<typename T>
 std::string to_binary_string(T n) {
     if (n == 0) return "0";
@@ -7025,6 +7065,281 @@ TEST_CASE(Z80Asm_Coverage_MoreFileAndOutput) {
         write_lst_file(lst_filename, listing);
         std::filesystem::remove(lst_filename);
     }
+}
+
+namespace {
+struct OrderCompiledProgram {
+    bool success = false;
+    std::string error;
+    uint16_t start_address = 0;
+    std::vector<uint8_t> bytes;
+    std::map<std::string, Z80::Assembler<Z80::StandardBus>::SymbolInfo> symbols;
+};
+
+OrderCompiledProgram compile_order_program(const std::string& code, const Z80::Assembler<Z80::StandardBus>::Config& config = Z80::Assembler<Z80::StandardBus>::Config(), const std::map<std::string, std::vector<uint8_t>>& binaries = {}) {
+    Z80::StandardBus bus;
+    MockFileProvider file_provider;
+    file_provider.add_source("main.asm", code);
+    for (const auto& entry : binaries)
+        file_provider.add_binary_source(entry.first, entry.second);
+    Z80::Assembler<Z80::StandardBus> assembler(&bus, &file_provider, config);
+    OrderCompiledProgram result;
+    try {
+        assembler.compile("main.asm", 0x0000);
+        result.success = true;
+    } catch (const std::runtime_error& e) {
+        result.error = e.what();
+        return result;
+    }
+    auto blocks = assembler.get_blocks();
+    if (!blocks.empty()) {
+        result.start_address = blocks[0].start_address;
+        uint16_t next = result.start_address;
+        for (const auto& block : blocks) {
+            if (block.start_address != next)
+                break;
+            for (size_t i = 0; i < block.size; ++i)
+                result.bytes.push_back(bus.peek(static_cast<uint16_t>(next + i)));
+            next = static_cast<uint16_t>(next + block.size);
+        }
+    }
+    result.symbols = assembler.get_symbols();
+    return result;
+}
+
+bool has_order_symbol(const OrderCompiledProgram& program, const std::string& name, int64_t value, bool label) {
+    auto it = program.symbols.find(name);
+    return it != program.symbols.end() && it->second.value == value && it->second.label == label;
+}
+
+using OrderPassPoint = std::pair<int, size_t>;
+
+bool compile_order_trace(const std::string& code, const Z80::Assembler<Z80::StandardBus>::Config& config, std::vector<OrderPassPoint>& trace, std::string& error) {
+    Z80::StandardBus bus;
+    MockFileProvider file_provider;
+    file_provider.add_source("main.asm", code);
+    TestAssembler assembler(&bus, &file_provider, config);
+    assembler.public_add_custom_directive("TRACE", [&](TestAssembler::IPhasePolicy& policy, const std::vector<TestAssembler::Strings::Tokens::Token>&) {
+        trace.push_back({policy.context().phase_index, policy.context().source.current_pass});
+    });
+    try {
+        assembler.compile("main.asm", 0x0000);
+        return true;
+    } catch (const std::runtime_error& e) {
+        error = e.what();
+        return false;
+    }
+}
+}
+
+TEST_CASE(AssemblerOrder_LineParserPrecedence) {
+    ASSERT_CODE("DEFINE MY_INSN NOP\nMY_INSN", {0x00});
+    ASSERT_CODE("DEFINE MY_DATA DB\nMY_DATA 0x99", {0x99});
+    ASSERT_CODE("DUP 2\nDB 0x5A\nEDUP", {0x5A, 0x5A});
+    ASSERT_CODE("IF 1\nDB 0xAA\nELSE\nDB 0xBB\nENDIF", {0xAA});
+    ASSERT_CODE("IF 0\nDB: NOP\nENDIF\nNOP", {0x00});
+    ASSERT_CODE("MYMAC MACRO\nDB 0x42\nENDM\nMYMAC", {0x42});
+
+    auto lowercase_macro = compile_order_program("MYMAC MACRO\nDB 0x42\nENDM\nmymac\nDB 0x01");
+    CHECK_TEST(lowercase_macro.success, "lowercase macro invocation compiles");
+    CHECK_TEST(lowercase_macro.bytes == std::vector<uint8_t>{0x01}, "lowercase macro invocation is not expanded");
+    CHECK_TEST(has_order_symbol(lowercase_macro, "mymac", 0, true), "lowercase macro invocation becomes a label");
+
+    auto leading_define_label = compile_order_program("IGNORED DEFINE MYVAL 0x77\nDB MYVAL");
+    CHECK_TEST(leading_define_label.success, "leading token before DEFINE compiles");
+    CHECK_TEST(leading_define_label.bytes == std::vector<uint8_t>{0x77}, "leading token before DEFINE still defines key");
+    CHECK_TEST(leading_define_label.symbols.count("IGNORED") == 0, "leading token before DEFINE is not a label symbol");
+
+    auto colon_org = compile_order_program("Foo: ORG 0x100\nNOP");
+    CHECK_TEST(colon_org.success, "colon label before ORG compiles");
+    CHECK_TEST(colon_org.start_address == 0x100 && colon_org.bytes == std::vector<uint8_t>{0x00}, "colon label before ORG leaves code at origin");
+    CHECK_TEST(has_order_symbol(colon_org, "Foo", 0, true), "colon label before ORG is defined at old address");
+
+    auto plain_org = compile_order_program("Foo ORG 0x100\nNOP");
+    CHECK_TEST(plain_org.success && plain_org.start_address == 0x100 && has_order_symbol(plain_org, "Foo", 0, true), "plain label before ORG has same order");
+
+    auto colon_data = compile_order_program("Foo: DB 1");
+    CHECK_TEST(colon_data.success && colon_data.bytes == std::vector<uint8_t>{0x01} && has_order_symbol(colon_data, "Foo", 0, true), "colon label before data directive");
+
+    auto plain_data = compile_order_program("Foo DB 1");
+    CHECK_TEST(plain_data.success && plain_data.bytes == std::vector<uint8_t>{0x01} && has_order_symbol(plain_data, "Foo", 0, true), "plain label before data directive");
+
+    auto assignments = compile_order_program("SYM1 EQU 1\nSYM2 SET 2\nSYM3 DEFL 3\nSYM4 = 4\nDB SYM1, SYM2, SYM3, SYM4");
+    CHECK_TEST(assignments.success && assignments.bytes == std::vector<uint8_t>{1, 2, 3, 4}, "assignment directive aliases");
+    CHECK_TEST(has_order_symbol(assignments, "SYM1", 1, false) && has_order_symbol(assignments, "SYM2", 2, false) && has_order_symbol(assignments, "SYM3", 3, false) && has_order_symbol(assignments, "SYM4", 4, false), "assignment aliases are constants");
+
+    auto colon_assignment = compile_order_program("Foo: EQU 5\nDB Foo");
+    CHECK_TEST(colon_assignment.success && colon_assignment.bytes == std::vector<uint8_t>{5} && has_order_symbol(colon_assignment, "Foo", 5, false), "colon assignment is handled as constant directive");
+
+    auto procedure = compile_order_program("Foo PROC\nNOP\nENDP");
+    CHECK_TEST(procedure.success && procedure.bytes == std::vector<uint8_t>{0x00} && has_order_symbol(procedure, "Foo", 0, true), "name PROC is handled as procedure");
+
+    auto colon_procedure = compile_order_program("Foo: PROC\nNOP\nENDP");
+    CHECK_TEST(!colon_procedure.success && colon_procedure.error.find("Invalid instruction or operands for mnemonic: PROC") != std::string::npos, "colon label consumes procedure directive on same line");
+}
+
+TEST_CASE(AssemblerOrder_CustomDirectivesAndKeywords) {
+    {
+        Z80::StandardBus bus;
+        MockFileProvider file_provider;
+        TestAssembler assembler(&bus, &file_provider);
+        assembler.public_add_custom_directive("NOP", &TestAssembler::fourty_two_handler);
+        ASSERT_CODE_WITH_ASSEMBLER(bus, assembler, file_provider, "NOP", {42});
+    }
+    {
+        Z80::StandardBus bus;
+        MockFileProvider file_provider;
+        file_provider.add_source("main.asm", "MYDIR: NOP");
+        TestAssembler assembler(&bus, &file_provider);
+        assembler.public_add_custom_directive("MYDIR", &TestAssembler::fourty_two_handler);
+        std::string error;
+        try {
+            assembler.compile("main.asm", 0x0000);
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+        }
+        CHECK_TEST(error.find("Invalid label name: 'MYDIR'") != std::string::npos, "custom directive name is reserved for labels");
+    }
+    {
+        Z80::StandardBus bus;
+        MockFileProvider file_provider;
+        TestAssembler assembler(&bus, &file_provider);
+        std::string error;
+        try {
+            assembler.public_add_custom_directive("ORG", &TestAssembler::fourty_two_handler);
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+        }
+        CHECK_TEST(error.find("Cannot override built-in directive: ORG") != std::string::npos, "custom directive cannot override built-in directive");
+    }
+    const std::vector<std::pair<std::string, std::string>> reserved_labels = {
+        {"DB:", "DB"}, {"DEFB:", "DEFB"}, {"LD:", "LD"}, {"A:", "A"}, {"DUP:", "DUP"}, {"ECHO:", "ECHO"}
+    };
+    for (const auto& item : reserved_labels) {
+        auto result = compile_order_program(item.first + " NOP");
+        CHECK_TEST(!result.success && result.error.find("Invalid label name: '" + item.second + "'") != std::string::npos, "reserved keyword rejected as label: " + item.second);
+    }
+    auto register_mnemonic = compile_order_program("A");
+    CHECK_TEST(!register_mnemonic.success && register_mnemonic.error.find("Unknown mnemonic: A") != std::string::npos, "register in instruction position is unknown mnemonic");
+    auto reserved_macro = compile_order_program("LD MACRO\nNOP\nENDM");
+    CHECK_TEST(!reserved_macro.success && reserved_macro.error.find("Invalid macro name: 'LD'") != std::string::npos, "reserved keyword rejected as macro name");
+    auto reserved_define_key = compile_order_program("DEFINE LD 1");
+    CHECK_TEST(!reserved_define_key.success && reserved_define_key.error.find("Invalid key name for DEFINE directive: 'LD'") != std::string::npos, "reserved keyword rejected as DEFINE key");
+    auto z80n_default_label = compile_order_program("NEXTREG: NOP");
+    CHECK_TEST(!z80n_default_label.success && z80n_default_label.error.find("Invalid label name: 'NEXTREG'") != std::string::npos, "enabled Z80N mnemonic is reserved for labels");
+    auto z80n_option_label = compile_order_program("OPTION -Z80N\nNEXTREG: NOP");
+    CHECK_TEST(z80n_option_label.success && has_order_symbol(z80n_option_label, "NEXTREG", 0, true), "OPTION before label changes reserved mnemonic set");
+    Z80::Assembler<Z80::StandardBus>::Config no_z80n;
+    no_z80n.compilation.enable_z80n = false;
+    auto z80n_disabled_label = compile_order_program("NEXTREG: NOP", no_z80n);
+    CHECK_TEST(z80n_disabled_label.success && has_order_symbol(z80n_disabled_label, "NEXTREG", 0, true), "disabled Z80N mnemonic is valid label");
+}
+
+TEST_CASE(AssemblerOrder_DirectiveAliases) {
+    ASSERT_CODE("DEFB 1\nBYTE 2\nDM 3\nDEFM 4", {1, 2, 3, 4});
+    ASSERT_CODE("DEFW 0x1234\nWORD 0x5678", {0x34, 0x12, 0x78, 0x56});
+    ASSERT_CODE("DEFS 2, 0xFF\nBLOCK 1, 0xEE", {0xFF, 0xFF, 0xEE});
+    ASSERT_CODE("ASCIZ \"A\"", {'A', 0});
+    ASSERT_CODE("DEFH \"0A0B\"\nHEX \"0C0D\"", {0x0A, 0x0B, 0x0C, 0x0D});
+    ASSERT_CODE("DEFG \"10101010\"", {0xAA});
+    ASSERT_CODE("DD 0x01020304\nDWORD 0x05060708", {4, 3, 2, 1, 8, 7, 6, 5});
+    ASSERT_CODE("NOP\nEND\nHALT", {0x00});
+
+    auto binary = compile_order_program("BINARY \"blob.bin\"", Z80::Assembler<Z80::StandardBus>::Config(), {{"blob.bin", {0xAA, 0xBB}}});
+    CHECK_TEST(binary.success && binary.bytes == std::vector<uint8_t>{0xAA, 0xBB}, "BINARY alias handled by memory directives");
+
+    auto unphase = compile_order_program("PHASE 0x8000\nLOGICAL: DB 1\nUNPHASE\nPHYSICAL: DB 2");
+    CHECK_TEST(unphase.success && unphase.bytes == std::vector<uint8_t>{1, 2}, "UNPHASE alias bytes");
+    CHECK_TEST(has_order_symbol(unphase, "LOGICAL", 0x8000, true), "PHASE label keeps logical address");
+    CHECK_TEST(has_order_symbol(unphase, "PHYSICAL", 1, true), "UNPHASE restores physical address");
+
+    std::ostringstream captured;
+    std::streambuf* old_cout = std::cout.rdbuf(captured.rdbuf());
+    auto echo = compile_order_program("ECHO \"ok\"\nDB 1");
+    std::cout.rdbuf(old_cout);
+    CHECK_TEST(echo.success && echo.bytes == std::vector<uint8_t>{1}, "ECHO alias emits no bytes");
+    size_t echo_count = 0;
+    for (size_t pos = 0; (pos = captured.str().find("> ok", pos)) != std::string::npos; pos += 4)
+        echo_count++;
+    CHECK_TEST(echo_count == 3, "ECHO runs in both symbols passes and assembly pass");
+
+    // Regression: process_error_directives reports "ERROR directive requires a message." for every ERROR with arguments; the fix belongs to a separate issue.
+    auto error_directive = compile_order_program("ERROR \"boom\"");
+    CHECK_TEST(!error_directive.success && error_directive.error.find("ERROR directive requires a message.") != std::string::npos, "regression: ERROR directive with a message reports the missing-message error");
+    auto assert_directive = compile_order_program("ASSERT 0");
+    CHECK_TEST(!assert_directive.success && assert_directive.error.find("ASSERT failed: 0") != std::string::npos, "ASSERT directive");
+}
+
+TEST_CASE(AssemblerOrder_SymbolsPhasePasses) {
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    CHECK_TEST(config.compilation.max_passes == 10, "default max_passes is 10");
+
+    std::vector<OrderPassPoint> trace;
+    std::string error;
+    CHECK_TEST(compile_order_trace("TRACE\nNOP", config, trace, error), "no-symbol program compiles");
+    CHECK_TEST(trace == std::vector<OrderPassPoint>{{1, 1}, {1, 2}, {2, 1}}, "no-symbol pass trace has two symbols passes and one assembly pass");
+
+    trace.clear();
+    error.clear();
+    CHECK_TEST(compile_order_trace("TRACE\nSYMLABEL:\nNOP", config, trace, error), "label program compiles");
+    CHECK_TEST(trace == std::vector<OrderPassPoint>{{1, 1}, {1, 2}, {1, 3}, {2, 1}}, "new label needs three symbols passes");
+
+    const std::string chain = "TRACE\nAA EQU BB + 1\nBB EQU CC + 1\nCC EQU 1\nDB AA, BB, CC";
+    trace.clear();
+    error.clear();
+    CHECK_TEST(compile_order_trace(chain, config, trace, error), "forward EQU chain compiles with default limit");
+    CHECK_TEST(trace == std::vector<OrderPassPoint>{{1, 1}, {1, 2}, {1, 3}, {1, 4}, {1, 5}, {2, 1}}, "forward EQU chain needs five symbols passes");
+    auto chain_program = compile_order_program("AA EQU BB + 1\nBB EQU CC + 1\nCC EQU 1\nDB AA, BB, CC");
+    CHECK_TEST(chain_program.success && chain_program.bytes == std::vector<uint8_t>{3, 2, 1}, "forward EQU chain values");
+
+    Z80::Assembler<Z80::StandardBus>::Config four_passes = config;
+    four_passes.compilation.max_passes = 4;
+    trace.clear();
+    error.clear();
+    CHECK_TEST(!compile_order_trace(chain, four_passes, trace, error), "forward EQU chain stops at max_passes 4");
+    CHECK_TEST(trace == std::vector<OrderPassPoint>{{1, 1}, {1, 2}, {1, 3}, {1, 4}}, "max_passes 4 runs exactly four symbols passes");
+    CHECK_TEST(error.find("Failed to resolve all symbols after 4 passes. Symbols are defined but their values did not stabilize. Need more passes.") != std::string::npos, "max_passes 4 error message");
+
+    Z80::Assembler<Z80::StandardBus>::Config five_passes = config;
+    five_passes.compilation.max_passes = 5;
+    trace.clear();
+    error.clear();
+    CHECK_TEST(compile_order_trace(chain, five_passes, trace, error), "forward EQU chain compiles at max_passes 5");
+    CHECK_TEST(trace == std::vector<OrderPassPoint>{{1, 1}, {1, 2}, {1, 3}, {1, 4}, {1, 5}, {2, 1}}, "max_passes 5 runs confirmation pass");
+
+    const std::string oscillating = "TRACE\nIF X1 == 0\n DB 0\nENDIF\nX1:";
+    trace.clear();
+    error.clear();
+    CHECK_TEST(!compile_order_trace(oscillating, config, trace, error), "oscillating symbols reach pass limit");
+    std::vector<OrderPassPoint> ten_passes;
+    for (size_t pass = 1; pass <= 10; ++pass)
+        ten_passes.push_back({1, pass});
+    CHECK_TEST(trace == ten_passes, "oscillating symbols run ten symbols passes");
+    CHECK_TEST(error.find("Failed to resolve all symbols after 10 passes. Symbols are defined but their values did not stabilize. Need more passes.") != std::string::npos, "oscillating symbols error message");
+
+    const std::string circular = "TRACE\nAA EQU BB + 1\nBB EQU AA + 1\nDB AA";
+    trace.clear();
+    error.clear();
+    CHECK_TEST(!compile_order_trace(circular, config, trace, error), "circular symbols reach pass limit");
+    CHECK_TEST(trace == ten_passes, "circular symbols run ten symbols passes");
+    CHECK_TEST(error.find("Failed to resolve all symbols after 10 passes. Undefined symbol(s): AA, BB. This may be due to circular dependencies or not enough passes.") != std::string::npos, "circular symbols error message");
+
+    trace.clear();
+    error.clear();
+    CHECK_TEST(compile_order_trace("TRACE\nUNUSED EQU MISSING + 1\nNOP", config, trace, error), "unused undefined EQU is tolerated");
+    CHECK_TEST(trace == std::vector<OrderPassPoint>{{1, 1}, {1, 2}, {1, 3}, {2, 1}}, "unused undefined EQU still runs confirmation pass");
+    auto unused = compile_order_program("UNUSED EQU MISSING + 1\nNOP");
+    CHECK_TEST(unused.success && unused.bytes == std::vector<uint8_t>{0} && unused.symbols.count("UNUSED") == 0, "unused undefined EQU is omitted from symbol table");
+}
+
+TEST_CASE(AssemblerOrder_DefineReplacementRegression) {
+    // Regression: apply_defines rewrites tokens before process_defines and process_constant_directives, so UNDEFINE cannot erase a DEFINE key and a key cannot be redefined; the fix belongs to a separate issue.
+    auto undefine = compile_order_program("DEFINE SYM 1\nUNDEFINE SYM\nDB DEFINED(\"SYM\")");
+    CHECK_TEST(undefine.success && undefine.bytes == std::vector<uint8_t>{1}, "regression: UNDEFINE leaves DEFINE key defined");
+    auto redefine = compile_order_program("DEFINE SYM 1\nUNDEFINE SYM\nDEFINE SYM 2\nDB SYM");
+    CHECK_TEST(!redefine.success && redefine.error.find("Invalid key name for DEFINE directive: '1'") != std::string::npos, "regression: redefining an existing DEFINE key fails after replacement");
+    auto ifdef = compile_order_program("DEFINE FLAG 1\nIFDEF FLAG\nDB 1\nELSE\nDB 2\nENDIF");
+    CHECK_TEST(ifdef.success && ifdef.bytes == std::vector<uint8_t>{2}, "regression: IFDEF sees replaced DEFINE value instead of key");
 }
 
 int main() {

@@ -426,6 +426,36 @@ void test_z80n_add_flags() {
         check_f(cpu, 0xFF, "ADD BC,nn wrap preserves F");
         check_eq(t, 16, "ADD BC,nn ticks");
     }
+    {
+        TestCPU cpu;
+        cpu.set_HL(0xFEDC);
+        cpu.set_F(0x5B);
+        int t = run_one(cpu, 0x0100, {0xED, 0x34, 0x34, 0x12});
+        check_eq(cpu.get_HL(), 0x1110, "ADD HL,nn high-byte result");
+        check_f(cpu, 0x5B, "ADD HL,nn high-byte preserves F");
+        check_eq(t, 16, "ADD HL,nn high-byte ticks");
+        check_eq(cpu.get_PC(), 0x0104u, "ADD HL,nn high-byte PC");
+    }
+    {
+        TestCPU cpu;
+        cpu.set_DE(0xFEDC);
+        cpu.set_F(0x5B);
+        int t = run_one(cpu, 0x0100, {0xED, 0x35, 0x34, 0x12});
+        check_eq(cpu.get_DE(), 0x1110, "ADD DE,nn high-byte result");
+        check_f(cpu, 0x5B, "ADD DE,nn high-byte preserves F");
+        check_eq(t, 16, "ADD DE,nn high-byte ticks");
+        check_eq(cpu.get_PC(), 0x0104u, "ADD DE,nn high-byte PC");
+    }
+    {
+        TestCPU cpu;
+        cpu.set_BC(0xFEDC);
+        cpu.set_F(0x5B);
+        int t = run_one(cpu, 0x0100, {0xED, 0x36, 0x34, 0x12});
+        check_eq(cpu.get_BC(), 0x1110, "ADD BC,nn high-byte result");
+        check_f(cpu, 0x5B, "ADD BC,nn high-byte preserves F");
+        check_eq(t, 16, "ADD BC,nn high-byte ticks");
+        check_eq(cpu.get_PC(), 0x0104u, "ADD BC,nn high-byte PC");
+    }
 }
 
 void test_z80n_nextreg_paths() {
@@ -612,6 +642,21 @@ void test_z80n_jp_c() {
         check_eq(cpu.get_bus()->io_reads[0], 0xAB34, "JP (C) reads port BC");
     check_eq(cpu.get_C(), 0x34, "JP (C) preserves C");
     check_eq(cpu.get_bus()->mem_writes.size(), 0u, "JP (C) no memory writes");
+    {
+        TestCPU cpu;
+        cpu.set_BC(0xAB34);
+        cpu.set_F(0x5A);
+        cpu.get_bus()->io_in_default = 0x80;
+        cpu.get_bus()->clear_logs();
+        int t = run_one(cpu, 0x0100, {0xED, 0x98});
+        check_eq(cpu.get_PC(), 0x2000, "JP (C) bit 7 target");
+        check_f(cpu, 0x5A, "JP (C) bit 7 preserves F");
+        check_eq(t, 13, "JP (C) bit 7 ticks");
+        check_eq(cpu.get_bus()->io_reads.size(), 1u, "JP (C) bit 7 one port read");
+        if (cpu.get_bus()->io_reads.size() == 1)
+            check_eq(cpu.get_bus()->io_reads[0], 0xAB34, "JP (C) bit 7 reads port BC");
+        check_eq(cpu.get_C(), 0x34, "JP (C) bit 7 preserves C");
+    }
 }
 
 void test_z80n_shift_edges() {
