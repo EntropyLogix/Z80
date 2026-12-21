@@ -62,14 +62,19 @@ struct has_before_io_tstate<
     : std::true_type {};
 
 template <typename T>
-using write_next_reg_result = decltype(
-    std::declval<T&>().write_next_reg(std::declval<uint8_t&>(), std::declval<uint8_t&>()));
+using write_next_reg_callback = void (T::*)(uint8_t, uint8_t);
 
 template <typename T, typename = void>
 struct has_write_next_reg : std::false_type {};
 template <typename T>
-struct has_write_next_reg<T, std::void_t<write_next_reg_result<T>>>
-    : std::is_same<write_next_reg_result<T>, void> {};
+struct has_write_next_reg<
+    T, std::void_t<decltype(static_cast<write_next_reg_callback<T>>(&T::write_next_reg))>>
+    : std::true_type {};
+
+template <typename T>
+void invoke_write_next_reg(T& bus, uint8_t reg, uint8_t value) {
+    (bus.*static_cast<write_next_reg_callback<T>>(&T::write_next_reg))(reg, value);
+}
 } // namespace detail
 
 class ICPU {
@@ -3141,7 +3146,7 @@ private:
         if constexpr (detail::has_write_next_reg<TBus>::value) {
             m_address_bus = PORT_NEXT_REG_DATA;
             m_data_bus = value;
-            m_bus->write_next_reg(reg, value);
+            detail::invoke_write_next_reg(*m_bus, reg, value);
         } else {
             m_address_bus = PORT_NEXT_REG_SELECT;
             m_data_bus = reg;
