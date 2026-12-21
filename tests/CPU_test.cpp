@@ -82,6 +82,7 @@ public:
 
 class CallbackTestBus : public TestBus {
 public:
+    static constexpr bool has_write_next_reg = true;
     struct NextRegWrite {
         uint8_t reg;
         uint8_t value;
@@ -141,6 +142,60 @@ public:
     void write_next_reg(uint8_t&, uint8_t&) = delete;
 };
 
+class VirtualCallbackBase {
+public:
+    static constexpr bool has_write_next_reg = true;
+    struct NextRegWrite {
+        uint8_t reg;
+        uint8_t value;
+    };
+    std::vector<NextRegWrite> next_reg_writes;
+
+    void write_next_reg(uint8_t reg, uint8_t value) {
+        next_reg_writes.push_back({reg, value});
+    }
+};
+
+class VirtualCallbackTestBus : public TestBus, public virtual VirtualCallbackBase {
+public:
+    void clear_logs() {
+        TestBus::clear_logs();
+        next_reg_writes.clear();
+    }
+};
+
+class VirtualDeletedOverloadCallbackTestBus : public TestBus, public virtual VirtualCallbackBase {
+public:
+    using VirtualCallbackBase::write_next_reg;
+    void write_next_reg(uint8_t&, uint8_t&) = delete;
+
+    void clear_logs() {
+        TestBus::clear_logs();
+        next_reg_writes.clear();
+    }
+};
+
+class UnflaggedCallbackTestBus : public TestBus {
+public:
+    int callback_calls = 0;
+
+    void write_next_reg(uint8_t, uint8_t) {
+        callback_calls++;
+    }
+};
+
+class UnflaggedVirtualCallbackBase {
+public:
+    int callback_calls = 0;
+
+    void write_next_reg(uint8_t, uint8_t) {
+        callback_calls++;
+    }
+};
+
+class UnflaggedVirtualCallbackTestBus : public TestBus, public virtual UnflaggedVirtualCallbackBase {
+};
+
 using TestCPU = Z80::CPU<TestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
 using CallbackTestCPU = Z80::CPU<CallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
 using BoolCallbackTestCPU = Z80::CPU<BoolCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
@@ -148,6 +203,10 @@ using RvalueCallbackTestCPU = Z80::CPU<RvalueCallbackTestBus, Z80::StandardEvent
 using BoolParamsCallbackTestCPU = Z80::CPU<BoolParamsCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
 using LvalueRefCallbackTestCPU = Z80::CPU<LvalueRefCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
 using DeletedOverloadCallbackTestCPU = Z80::CPU<DeletedOverloadCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
+using VirtualCallbackTestCPU = Z80::CPU<VirtualCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
+using VirtualDeletedOverloadCallbackTestCPU = Z80::CPU<VirtualDeletedOverloadCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
+using UnflaggedCallbackTestCPU = Z80::CPU<UnflaggedCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
+using UnflaggedVirtualCallbackTestCPU = Z80::CPU<UnflaggedVirtualCallbackTestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
 
 int tests_passed = 0;
 int tests_failed = 0;
@@ -359,6 +418,7 @@ void test_z80n_test_flags() {
         uint8_t expected_f;
     };
     const Case cases[] = {
+        {0x08, 0x28, 0xFF, 0x18},
         {0xF0, 0x8A, 0xFF, 0x90},
         {0xFF, 0x00, 0xFF, 0x54},
         {0xFF, 0x28, 0xFF, 0x3C},
@@ -582,10 +642,14 @@ void test_z80n_nextreg_paths() {
     }
     check_nextreg_callback_bus<CallbackTestCPU>("NEXTREG callback bus");
     check_nextreg_callback_bus<DeletedOverloadCallbackTestCPU>("NEXTREG deleted-overload callback bus");
+    check_nextreg_callback_bus<VirtualCallbackTestCPU>("NEXTREG virtual-base callback bus");
+    check_nextreg_callback_bus<VirtualDeletedOverloadCallbackTestCPU>("NEXTREG virtual-base deleted-overload callback bus");
     check_nextreg_adapter_bus<BoolCallbackTestCPU>("NEXTREG bool-return bus");
     check_nextreg_adapter_bus<RvalueCallbackTestCPU>("NEXTREG rvalue-ref bus");
     check_nextreg_adapter_bus<BoolParamsCallbackTestCPU>("NEXTREG bool-param bus");
     check_nextreg_adapter_bus<LvalueRefCallbackTestCPU>("NEXTREG lvalue-ref bus");
+    check_nextreg_adapter_bus<UnflaggedCallbackTestCPU>("NEXTREG unflagged callback bus");
+    check_nextreg_adapter_bus<UnflaggedVirtualCallbackTestCPU>("NEXTREG unflagged virtual-base callback bus");
 }
 
 void test_z80n_ldws() {
@@ -622,6 +686,24 @@ void test_z80n_ldws() {
             check_eq(cpu.get_bus()->mem_writes.size(), 1u, "LDWS write count");
         }
     }
+    {
+        TestCPU cpu;
+        cpu.set_HL(0x10FF);
+        cpu.set_DE(0xFE37);
+        cpu.set_BC(0x1234);
+        cpu.set_F(0xFF);
+        cpu.get_bus()->poke(0x10FF, 0xAA);
+        cpu.get_bus()->poke(0xFE37, 0x00);
+        cpu.get_bus()->clear_logs();
+        int t = run_one(cpu, 0x100, {0xED, 0xA5});
+        check_eq(cpu.get_bus()->peek(0xFE37), 0xAA, "LDWS carry-boundary copies byte");
+        check_eq(cpu.get_HL(), 0x1000, "LDWS carry-boundary increments L only and wraps");
+        check_eq(cpu.get_DE(), 0xFF37, "LDWS carry-boundary increments D only");
+        check_eq(cpu.get_BC(), 0x1234, "LDWS carry-boundary preserves BC");
+        check_f(cpu, 0xA8, "LDWS carry-boundary full flags");
+        check_eq(t, 14, "LDWS carry-boundary ticks");
+        check_eq(cpu.get_bus()->mem_writes.size(), 1u, "LDWS carry-boundary write count");
+    }
 }
 
 void test_z80n_pixel_instructions() {
@@ -655,6 +737,7 @@ void test_z80n_pixel_instructions() {
     const AdCase ad_cases[] = {
         {0, 0, 0x4000},
         {8, 0, 0x4020},
+        {0x40, 0x18, 0x4803},
         {191, 255, 0x57FF},
     };
     for (const auto& c : ad_cases) {
