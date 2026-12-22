@@ -7333,13 +7333,42 @@ TEST_CASE(AssemblerOrder_SymbolsPhasePasses) {
 }
 
 TEST_CASE(AssemblerOrder_DefineReplacementRegression) {
-    // Regression: apply_defines rewrites tokens before process_defines and process_constant_directives, so UNDEFINE cannot erase a DEFINE key and a key cannot be redefined; the fix belongs to a separate issue.
-    auto undefine = compile_order_program("DEFINE SYM 1\nUNDEFINE SYM\nDB DEFINED(\"SYM\")");
-    CHECK_TEST(undefine.success && undefine.bytes == std::vector<uint8_t>{1}, "regression: UNDEFINE leaves DEFINE key defined");
+    auto undefine = compile_order_program("DEFINE SYM 1\nUNDEFINE SYM\nDB DEFINED(\"SYM\")\nIFDEF SYM\nDB 1\nELSE\nDB 2\nENDIF\nIFNDEF SYM\nDB 3\nELSE\nDB 4\nENDIF");
+    CHECK_TEST(undefine.success, "UNDEFINE program compiles");
+    CHECK_TEST(undefine.bytes == std::vector<uint8_t>{0, 2, 3}, "UNDEFINE removes key for DEFINED, IFDEF and IFNDEF");
     auto redefine = compile_order_program("DEFINE SYM 1\nUNDEFINE SYM\nDEFINE SYM 2\nDB SYM");
-    CHECK_TEST(!redefine.success && redefine.error.find("Invalid key name for DEFINE directive: '1'") != std::string::npos, "regression: redefining an existing DEFINE key fails after replacement");
+    CHECK_TEST(redefine.success, "re-DEFINE after UNDEFINE compiles");
+    CHECK_TEST(redefine.bytes == std::vector<uint8_t>{2}, "re-DEFINE after UNDEFINE stores new value");
+    auto overwrite = compile_order_program("DEFINE SYM 1\nDEFINE SYM 2\nDB SYM");
+    CHECK_TEST(overwrite.success && overwrite.bytes == std::vector<uint8_t>{2}, "DEFINE overwrites existing key without UNDEFINE");
     auto ifdef = compile_order_program("DEFINE FLAG 1\nIFDEF FLAG\nDB 1\nELSE\nDB 2\nENDIF");
-    CHECK_TEST(ifdef.success && ifdef.bytes == std::vector<uint8_t>{2}, "regression: IFDEF sees replaced DEFINE value instead of key");
+    CHECK_TEST(ifdef.success && ifdef.bytes == std::vector<uint8_t>{1}, "IFDEF sees DEFINE key instead of value");
+    auto ifndef = compile_order_program("DEFINE FLAG 1\nIFNDEF FLAG\nDB 1\nELSE\nDB 2\nENDIF");
+    CHECK_TEST(ifndef.success && ifndef.bytes == std::vector<uint8_t>{2}, "IFNDEF sees DEFINE key instead of value");
+    auto labelled_undefine = compile_order_program("DEFINE SYM 1\nLabel: UNDEFINE SYM\nDEFINE SYM 1\nLabel2 UNDEFINE SYM\nDB DEFINED(\"SYM\")");
+    CHECK_TEST(labelled_undefine.success && labelled_undefine.bytes == std::vector<uint8_t>{0}, "label before UNDEFINE keeps key name");
+    auto leading = compile_order_program("DEFINE MYVAL 1\nIGNORED DEFINE MYVAL 0x77\nDB MYVAL");
+    CHECK_TEST(leading.success && leading.bytes == std::vector<uint8_t>{0x77}, "leading word before DEFINE keeps key name");
+    CHECK_TEST(leading.symbols.count("IGNORED") == 0, "leading word before DEFINE is not a label symbol");
+}
+
+TEST_CASE(AssemblerOrder_DefineKeysAndValues) {
+    auto value_at_definition = compile_order_program("DEFINE SYM_A 1\nDEFINE SYM_B SYM_A\nUNDEFINE SYM_A\nDB SYM_B, DEFINED(\"SYM_A\"), DEFINED(\"SYM_B\")");
+    CHECK_TEST(value_at_definition.success, "DEFINE value snapshot program compiles");
+    CHECK_TEST(value_at_definition.bytes == std::vector<uint8_t>{1, 0, 1}, "DEFINE value is replaced at definition time");
+    auto if_expression = compile_order_program("DEFINE FLAG 1\nIF FLAG == 1\nDB 0x11\nELSE\nDB 0x22\nENDIF");
+    CHECK_TEST(if_expression.success && if_expression.bytes == std::vector<uint8_t>{0x11}, "IF expression still replaces DEFINE keys");
+    auto cycle = compile_order_program("DEFINE SYM_A SYM_B\nDEFINE SYM_B SYM_A\nDB SYM_A");
+    CHECK_TEST(!cycle.success && cycle.error.find("Circular DEFINE reference detected") != std::string::npos, "circular DEFINE reference is still detected");
+}
+
+TEST_CASE(AssemblerOrder_DefineKeysInRepeatAndMacro) {
+    auto repeat = compile_order_program("DEFINE SYM 0\nREPT 3\nUNDEFINE SYM\nDEFINE SYM \\@\nDB SYM\nENDR");
+    CHECK_TEST(repeat.success, "REPT with UNDEFINE and re-DEFINE compiles");
+    CHECK_TEST(repeat.bytes == std::vector<uint8_t>{1, 2, 3}, "REPT undefines and redefines DEFINE key each iteration");
+    auto macro = compile_order_program("DEFINE SYM 0\nSETVAL MACRO\nUNDEFINE SYM\nDEFINE SYM \\1\nENDM\nSETVAL 9\nDB SYM");
+    CHECK_TEST(macro.success, "macro with UNDEFINE and re-DEFINE compiles");
+    CHECK_TEST(macro.bytes == std::vector<uint8_t>{9}, "macro undefines and redefines DEFINE key");
 }
 
 int main() {
