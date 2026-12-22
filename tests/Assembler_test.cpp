@@ -7107,6 +7107,11 @@ OrderCompiledProgram compile_order_program(const std::string& code, const Z80::A
     return result;
 }
 
+std::string first_error_line(const std::string& error) {
+    const size_t newline = error.find('\n');
+    return newline == std::string::npos ? error : error.substr(0, newline);
+}
+
 bool has_order_symbol(const OrderCompiledProgram& program, const std::string& name, int64_t value, bool label) {
     auto it = program.symbols.find(name);
     return it != program.symbols.end() && it->second.value == value && it->second.label == label;
@@ -7264,30 +7269,50 @@ TEST_CASE(AssemblerOrder_DirectiveAliases) {
     CHECK_TEST(echo_count == 3, "ECHO runs in both symbols passes and assembly pass");
 
     auto error_directive = compile_order_program("ERROR \"boom\"");
-    CHECK_TEST(!error_directive.success && error_directive.error.find("main.asm:1: error: ERROR: boom") != std::string::npos, "ERROR directive with quoted message reports message with file and line");
+    CHECK_TEST(!error_directive.success && first_error_line(error_directive.error) == "main.asm:1: error: ERROR: boom", "ERROR directive with quoted message reports message with file and line");
     auto assert_directive = compile_order_program("ASSERT 0");
     CHECK_TEST(!assert_directive.success && assert_directive.error.find("ASSERT failed: 0") != std::string::npos, "ASSERT directive");
 }
 
 TEST_CASE(AssemblerOrder_ErrorDirectiveMessages) {
     auto quoted_spaces = compile_order_program("ERROR \"boom boom\"");
-    CHECK_TEST(!quoted_spaces.success && quoted_spaces.error.find("main.asm:1: error: ERROR: boom boom") != std::string::npos, "ERROR directive strips outer quotes from a multi-word string");
+    CHECK_TEST(!quoted_spaces.success && first_error_line(quoted_spaces.error) == "main.asm:1: error: ERROR: boom boom", "ERROR directive strips outer quotes from a multi-word string");
+
+    auto quoted_collapsed_spaces = compile_order_program("ERROR \"boom   boom\"");
+    CHECK_TEST(!quoted_collapsed_spaces.success && first_error_line(quoted_collapsed_spaces.error) == "main.asm:1: error: ERROR: boom boom", "ERROR directive collapses whitespace inside a string");
 
     auto unquoted = compile_order_program("ERROR zly   rozmiar");
-    CHECK_TEST(!unquoted.success && unquoted.error.find("main.asm:1: error: ERROR: zly   rozmiar") != std::string::npos, "ERROR directive keeps unquoted argument text from the line");
+    CHECK_TEST(!unquoted.success && first_error_line(unquoted.error) == "main.asm:1: error: ERROR: zly rozmiar", "ERROR directive merges unquoted argument tokens with single spaces");
 
     auto defined = compile_order_program("DEFINE MSG zly rozmiar\nERROR MSG");
-    CHECK_TEST(!defined.success && defined.error.find("main.asm:2: error: ERROR: zly rozmiar") != std::string::npos, "ERROR directive uses argument after DEFINE substitution");
+    CHECK_TEST(!defined.success && first_error_line(defined.error) == "main.asm:2: error: ERROR: zly rozmiar", "ERROR directive uses argument after DEFINE substitution");
 
     auto quoted_and_more = compile_order_program("ERROR \"boom\" extra");
-    CHECK_TEST(!quoted_and_more.success && quoted_and_more.error.find("ERROR: \"boom\" extra") != std::string::npos, "ERROR directive keeps quotes when argument is not one string");
+    CHECK_TEST(!quoted_and_more.success && first_error_line(quoted_and_more.error) == "main.asm:1: error: ERROR: \"boom\" extra", "ERROR directive keeps quotes when argument is not one string");
+
+    auto multiple_strings = compile_order_program("ERROR \"a\" \"b\"");
+    CHECK_TEST(!multiple_strings.success && first_error_line(multiple_strings.error) == "main.asm:1: error: ERROR: \"a\" \"b\"", "ERROR directive keeps quotes around multiple strings");
 
     auto single_quoted = compile_order_program("ERROR 'boom'");
-    CHECK_TEST(!single_quoted.success && single_quoted.error.find("ERROR: boom") != std::string::npos, "ERROR directive strips outer single quotes from a string");
+    CHECK_TEST(!single_quoted.success && first_error_line(single_quoted.error) == "main.asm:1: error: ERROR: boom", "ERROR directive strips outer single quotes from a string");
+
+    auto directive_word_string = compile_order_program("ERROR \"EQU 1\"");
+    CHECK_TEST(!directive_word_string.success && first_error_line(directive_word_string.error) == "main.asm:1: error: ERROR: EQU 1", "ERROR directive keeps a quoted directive word as message text");
+
+    auto crlf_quoted = compile_order_program("ERROR \"boom\"\r\n");
+    CHECK_TEST(!crlf_quoted.success && first_error_line(crlf_quoted.error) == "main.asm:1: error: ERROR: boom", "ERROR directive treats CRLF as a line ending for a quoted message");
+
+    auto crlf_unquoted = compile_order_program("ERROR zly rozmiar\r\n");
+    CHECK_TEST(!crlf_unquoted.success && first_error_line(crlf_unquoted.error) == "main.asm:1: error: ERROR: zly rozmiar", "ERROR directive treats CRLF as a line ending for an unquoted message");
+
+    auto colon_label = compile_order_program("Label: ERROR \"boom boom\"");
+    CHECK_TEST(!colon_label.success && first_error_line(colon_label.error) == "main.asm:1: error: ERROR: boom boom", "ERROR directive omits a colon label from the message");
+
+    auto plain_label = compile_order_program("Label2 ERROR zly\trozmiar");
+    CHECK_TEST(!plain_label.success && first_error_line(plain_label.error) == "main.asm:1: error: ERROR: zly rozmiar", "ERROR directive omits a plain label and collapses tab whitespace");
 
     auto missing = compile_order_program("ERROR");
-    CHECK_TEST(!missing.success && missing.error.find("ERROR directive requires a message.") != std::string::npos, "ERROR directive without argument reports missing message");
-    CHECK_TEST(missing.error.find("ERROR: ") == std::string::npos, "ERROR directive without argument does not report an empty message");
+    CHECK_TEST(!missing.success && first_error_line(missing.error) == "main.asm:1: error: ERROR directive requires a message.", "ERROR directive without argument reports missing message");
 
     auto inactive_quoted = compile_order_program("IF 0\nERROR \"boom\"\nENDIF\nNOP");
     CHECK_TEST(inactive_quoted.success && inactive_quoted.bytes == std::vector<uint8_t>{0x00}, "ERROR directive in inactive conditional block has no effect");

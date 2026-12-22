@@ -5943,27 +5943,8 @@ protected:
                     m_policy.context().assembler.report_error("ERROR directive requires a message.");
                     return true;
                 }
-                const std::string& line = m_tokens.get_original_string();
-                size_t token_total = 0;
-                for (size_t i = 0; i < line.size();) {
-                    while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i])))
-                        ++i;
-                    if (i >= line.size())
-                        break;
-                    while (i < line.size() && !std::isspace(static_cast<unsigned char>(line[i])))
-                        ++i;
-                    ++token_total;
-                }
-                size_t tokens_to_skip = (token_total >= m_tokens.count() ? token_total - m_tokens.count() : 0) + 1;
-                size_t pos = 0;
-                for (size_t skipped = 0; skipped < tokens_to_skip && pos < line.size(); ++skipped) {
-                    while (pos < line.size() && std::isspace(static_cast<unsigned char>(line[pos])))
-                        ++pos;
-                    while (pos < line.size() && !std::isspace(static_cast<unsigned char>(line[pos])))
-                        ++pos;
-                }
-                std::string message = line.substr(pos);
-                Strings::trim_whitespace(message);
+                m_tokens.merge(1, m_tokens.count() - 1);
+                std::string message = m_tokens[1].original();
                 if (message.size() >= 2 && (message.front() == '"' || message.front() == '\'') && message.back() == message.front()) {
                     const char quote = message.front();
                     size_t quote_pos = 1;
