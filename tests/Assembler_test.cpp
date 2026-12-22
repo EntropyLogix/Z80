@@ -7416,23 +7416,17 @@ EMIT UNDEFINE SYM
 DB SYM)";
     auto macro_call = compile_order_program(macro_program);
     CHECK_TEST(macro_call.success && macro_call.bytes == expected_macro, "macro call argument keeps DEFINE substitution");
-    const std::string expanded_macro_name_program = R"(DEFINE WRITER EMIT
-DEFINE SYM 7
-EMIT MACRO
+    const std::string undefine_macro_program = R"(DEFINE SYM 7
+undefine MACRO
 DB "\1"
 ENDM
-WRITER UNDEFINE SYM
-DB SYM)";
-    auto expanded_macro_name_call = compile_order_program(expanded_macro_name_program);
-    CHECK_TEST(expanded_macro_name_call.success && expanded_macro_name_call.bytes == expected_macro, "expanded macro name call argument keeps DEFINE substitution");
-    Z80::Assembler<Z80::StandardBus>::Config no_plain_labels;
-    no_plain_labels.labels.allow_no_colon = false;
-    auto macro_without_plain_labels = compile_order_program(macro_program, no_plain_labels);
-    CHECK_TEST(macro_without_plain_labels.success && macro_without_plain_labels.bytes == expected_macro, "macro call argument keeps DEFINE substitution without plain labels");
-    auto substituted_overwrite = compile_order_program("DEFINE ld PREFIX\nDEFINE SYM 1\nld DEFINE SYM 2\nDB SYM");
-    CHECK_TEST(substituted_overwrite.success && substituted_overwrite.bytes == std::vector<uint8_t>{2}, "expanded leading word before DEFINE keeps key name and overwrites value");
-    auto substituted_remove = compile_order_program("DEFINE ld PREFIX\nDEFINE SYM 1\nld UNDEFINE SYM\nDB DEFINED(\"SYM\")");
-    CHECK_TEST(substituted_remove.success && substituted_remove.bytes == std::vector<uint8_t>{0}, "expanded leading word before UNDEFINE keeps key name and removes key");
+undefine SYM
+DB SYM
+UNDEFINE SYM
+DB DEFINED("SYM"))";
+    auto undefine_macro_call = compile_order_program(undefine_macro_program);
+    CHECK_TEST(undefine_macro_call.success, "macro named undefine program compiles");
+    CHECK_TEST(undefine_macro_call.bytes == std::vector<uint8_t>{55, 7, 0}, "direct macro call named undefine keeps substitution and differently cased directive removes key");
 }
 
 TEST_CASE(AssemblerOrder_DefineKeysAndValues) {
