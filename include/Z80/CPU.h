@@ -43,7 +43,9 @@ enum class BusCycle : uint8_t {
     IORead,
     IOWrite,
     Internal,
-    InterruptAck
+    InterruptAck,
+    OperandRead,
+    DiscardedFetch
 };
 
 namespace detail {
@@ -914,6 +916,17 @@ private:
         add_tick(); // T3
         return data;
     }
+    template <BusCycle Cycle>
+    uint8_t read_byte_as(uint16_t address) {
+        m_address_bus = address;
+        m_bus->before_bus_cycle(Cycle, address);
+        add_tick();
+        add_tick();
+        uint8_t data = m_bus->read(address);
+        m_data_bus = data;
+        add_tick();
+        return data;
+    }
     uint16_t read_word(uint16_t address) {
         uint8_t low_byte = read_byte(address);
         uint8_t high_byte = read_byte(address + 1);
@@ -982,7 +995,7 @@ private:
         uint16_t current_pc = get_PC();
         m_address_bus = current_pc;
         if constexpr (detail::has_before_bus_cycle<TBus>::value)
-            m_bus->before_bus_cycle(BusCycle::OpcodeFetch, current_pc);
+            m_bus->before_bus_cycle(BusCycle::DiscardedFetch, current_pc);
         add_ticks(2); // T1, T2
         m_data_bus = m_bus->read(current_pc);
         uint8_t r_val = get_R();
@@ -991,7 +1004,11 @@ private:
     }
     uint8_t fetch_next_byte() {
         uint16_t current_pc = get_PC();
-        uint8_t byte_val = read_byte(current_pc);
+        uint8_t byte_val;
+        if constexpr (detail::has_before_bus_cycle<TBus>::value)
+            byte_val = read_byte_as<BusCycle::OperandRead>(current_pc);
+        else
+            byte_val = read_byte(current_pc);
 #ifdef Z80_DEBUGGER_OPCODES
         if constexpr (!std::is_same_v<TDebugger, StandardDebugger>)
             m_opcodes.push_back(byte_val);
@@ -1482,7 +1499,7 @@ private:
         uint16_t pc = get_PC();
         m_address_bus = pc;
         if constexpr (detail::has_before_bus_cycle<TBus>::value)
-            m_bus->before_bus_cycle(BusCycle::OpcodeFetch, pc);
+            m_bus->before_bus_cycle(BusCycle::DiscardedFetch, pc);
         add_ticks(2); // T1, T2
         m_data_bus = m_bus->read(pc);
         uint8_t r_val = get_R();

@@ -164,19 +164,21 @@ A custom `TBus` may optionally implement either or both of the following methods
 
 ```cpp
 enum class BusCycle : uint8_t {
-    OpcodeFetch,  // M1 opcode fetch (4 T-states; notified at T1, before read)
-    MemoryRead,   // Memory read (3 T-states; notified at T1, before read)
+    OpcodeFetch,  // M1 fetch of an opcode or prefix byte (CB, ED, DD, FD) (4 T-states; notified at T1, before read)
+    MemoryRead,   // Memory data read, e.g. (HL), (nn), stack, IM 2 vector (3 T-states; notified at T1, before read)
     MemoryWrite,  // Memory write (3 T-states; notified at T1, before write)
     IORead,       // I/O read (4 T-states; notified at T1)
     IOWrite,      // I/O write (4 T-states; notified at T1)
     Internal,     // Single internal T-state with the active bus address (e.g. IR, PC+k, HL, DE, BC, SP, IX/IY+d)
-    InterruptAck  // Maskable IRQ acknowledge (6 T-states including 2 wait states before refresh; notified at T1 with PC, no memory read)
+    InterruptAck, // Maskable IRQ acknowledge (6 T-states including 2 wait states before refresh; notified at T1 with PC, no memory read)
+    OperandRead,  // Memory read of an instruction byte after the opcode: n, nn, d, and both DDCB/FDCB bytes after CB (3 T-states; notified at T1, before read)
+    DiscardedFetch // M1 fetch whose byte is not executed: each HALT step and NMI acceptance (4 T-states; notified at T1, before read)
 };
 ```
 
 | Optional Method | Description |
 | :--- | :--- |
-| `void before_bus_cycle(Z80::BusCycle cycle, uint16_t address)` | Called at the start of every bus cycle (T1 for `OpcodeFetch`, `InterruptAck`, `MemoryRead`, `MemoryWrite`, `IORead`, `IOWrite`, and before each `Internal` T-state). `address` is the address currently on the bus. The bus may call `cpu->add_ticks(delay)` to insert wait/delay T-states before the cycle proceeds. |
+| `void before_bus_cycle(Z80::BusCycle cycle, uint16_t address)` | Called at the start of every bus cycle (T1 for `OpcodeFetch`, `DiscardedFetch`, `InterruptAck`, `MemoryRead`, `OperandRead`, `MemoryWrite`, `IORead`, `IOWrite`, and before each `Internal` T-state). `address` is the address currently on the bus. The bus may call `cpu->add_ticks(delay)` to insert wait/delay T-states before the cycle proceeds. |
 | `void before_io_tstate(uint16_t port, uint8_t tstate)` | Called before each of the 4 T-states (`tstate` = `0, 1, 2, 3`) of an `IORead` or `IOWrite` cycle (with `tstate == 0` right after `before_bus_cycle` at T1). The bus may call `cpu->add_ticks(delay)` to insert per-T-state delays matching patterns such as `N:1, C:3`, `N:4`, `C:1, C:3`, or `C:1, C:1, C:1, C:1`. When implementing both hooks, handle I/O delays in `before_io_tstate` (and ignore `IORead`/`IOWrite` for delay purposes in `before_bus_cycle`) to avoid applying T1 delays twice. |
 
 **Next-Register Writes (`Z80N`):**
@@ -185,8 +187,8 @@ When `Z80N` is enabled, `NEXTREG r,n` and `NEXTREG r,A` write through the compat
 
 **HALT and Interrupt Cycle Behavior:**
 
-*   While halted, both `run()` and `step()` advance in nominal 4-T-state steps (extended by any delay ticks inserted via `before_bus_cycle(OpcodeFetch, PC)`), issuing an `OpcodeFetch` notification at `PC` (the byte following `HALT`), calling `bus->read(PC)` after T1/T2 and any delay while ignoring the fetched byte and keeping `PC` unchanged, and incrementing the lower 7 bits of `R` (preserving bit 7) on each step. As a result, `run()` and `step()` observe interrupts on the exact same T-state.
-*   `NMI` acceptance runs a 4-T-state `OpcodeFetch` cycle at `PC` (calling `bus->read(PC)` after T1/T2 and any delay, ignoring the byte, incrementing `R` while preserving bit 7), followed by 1 `Internal(IR)` T-state and two `MemoryWrite` stack pushes (`SP-1`, `SP-2`), totaling 11 T-states without delays.
+*   While halted, both `run()` and `step()` advance in nominal 4-T-state steps (extended by any delay ticks inserted via `before_bus_cycle(DiscardedFetch, PC)`), issuing a `DiscardedFetch` notification at `PC` (the byte following `HALT`), calling `bus->read(PC)` after T1/T2 and any delay while ignoring the fetched byte and keeping `PC` unchanged, and incrementing the lower 7 bits of `R` (preserving bit 7) on each step. As a result, `run()` and `step()` observe interrupts on the exact same T-state.
+*   `NMI` acceptance runs a 4-T-state `DiscardedFetch` cycle at `PC` (calling `bus->read(PC)` after T1/T2 and any delay, ignoring the byte, incrementing `R` while preserving bit 7), followed by 1 `Internal(IR)` T-state and two `MemoryWrite` stack pushes (`SP-1`, `SP-2`), totaling 11 T-states without delays.
 *   Maskable `IRQ` acceptance (`IM 0` `RST`, `IM 1`, `IM 2`) runs a distinct 6-T-state `InterruptAck` cycle at `PC` (its two built-in wait states are part of that cycle, before refresh/incrementing `R`, and are not emitted as `Internal` notifications; no memory read occurs). It is followed by 1 `Internal(IR)` T-state, two `MemoryWrite` stack pushes (`SP-1`, `SP-2`), and for `IM 2` two `MemoryRead` vector table reads (`vec`, `vec+1`), totaling 13 T-states for `IM 0` (`RST`) / `IM 1` and 19 T-states for `IM 2` without delays. Any cycle-specific delay policy belongs to the bus implementation rather than the CPU core.
 
 **Default Implementation (`Z80::StandardBus`):**

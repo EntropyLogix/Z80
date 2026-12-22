@@ -41,6 +41,8 @@ static const char* cycle_name(Z80::BusCycle c) {
     case Z80::BusCycle::IOWrite:      return "OUT";
     case Z80::BusCycle::Internal:     return "INT";
     case Z80::BusCycle::InterruptAck: return "INTACK";
+    case Z80::BusCycle::OperandRead:  return "OP";
+    case Z80::BusCycle::DiscardedFetch: return "M1X";
     }
     return "?";
 }
@@ -399,8 +401,8 @@ static void test_all_table_groups() {
     }
 
     // 7. pc:4, pc+1:3
-    check_instruction_cycles("LD B,n", {0x06, 0x12}, {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}});
-    check_instruction_cycles("ADD A,n", {0xC6, 0x34}, {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}});
+    check_instruction_cycles("LD B,n", {0x06, 0x12}, {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}});
+    check_instruction_cycles("ADD A,n", {0xC6, 0x34}, {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}});
 
     // 8. pc:4, ss:3 / hl:3
     check_instruction_cycles("LD A,(BC)", {0x0A}, {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, 0x20FE, 3}});
@@ -409,17 +411,17 @@ static void test_all_table_groups() {
 
     // 9. LD r,(ii+n) / LD (ii+n),r / alo A,(ii+n)
     {
-        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::MemoryRead, PC + 2, 3}};
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::OperandRead, PC + 2, 3}};
         append_internal(s, PC + 2, 5);
         s.push_back({BC::MemoryRead, 0x7005, 3});
         check_instruction_cycles("LD B,(IX+5)", {0xDD, 0x46, 0x05}, s);
 
-        std::vector<Spec> sw = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::MemoryRead, PC + 2, 3}};
+        std::vector<Spec> sw = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::OperandRead, PC + 2, 3}};
         append_internal(sw, PC + 2, 5);
         sw.push_back({BC::MemoryWrite, 0x6FFD, 3}); // 0x7000 + (-3)
         check_instruction_cycles("LD (IX-3),B", {0xDD, 0x70, 0xFD}, sw);
 
-        std::vector<Spec> sa = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::MemoryRead, PC + 2, 3}};
+        std::vector<Spec> sa = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::OperandRead, PC + 2, 3}};
         append_internal(sa, PC + 2, 5);
         sa.push_back({BC::MemoryRead, 0x7102, 3});
         check_instruction_cycles("ADD A,(IY+2)", {0xFD, 0x86, 0x02}, sa);
@@ -433,54 +435,54 @@ static void test_all_table_groups() {
     // 11. BIT b,(ii+n)
     check_instruction_cycles("BIT 5,(IX+4)", {0xDD, 0xCB, 0x04, 0x6E},
                              {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
-                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::OperandRead, PC + 2, 3}, {BC::OperandRead, PC + 3, 3},
                               {BC::Internal, PC + 3, 1}, {BC::Internal, PC + 3, 1},
                               {BC::MemoryRead, 0x7004, 3}, {BC::Internal, 0x7004, 1}});
 
     // 12. LD dd,nn / JP nn / JP cc,nn
     check_instruction_cycles("LD BC,nn", {0x01, 0x34, 0x12},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3}});
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::OperandRead, PC + 2, 3}});
     check_instruction_cycles("JP nn", {0xC3, 0x00, 0x20},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3}});
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::OperandRead, PC + 2, 3}});
     check_instruction_cycles("JP NZ,nn", {0xC2, 0x00, 0x20},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3}});
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::OperandRead, PC + 2, 3}});
 
     // 13. LD (HL),n
     check_instruction_cycles("LD (HL),n", {0x36, 0x77},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryWrite, 0x8000, 3}});
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::MemoryWrite, 0x8000, 3}});
 
     // 14. LD (ii+n),n
     check_instruction_cycles("LD (IX+2),n", {0xDD, 0x36, 0x02, 0x99},
                              {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
-                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::OperandRead, PC + 2, 3}, {BC::OperandRead, PC + 3, 3},
                               {BC::Internal, PC + 3, 1}, {BC::Internal, PC + 3, 1},
                               {BC::MemoryWrite, 0x7002, 3}});
 
     // 15. LD A,(nn) / LD (nn),A
     check_instruction_cycles("LD A,(nn)", {0x3A, 0x50, 0x81},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::OperandRead, PC + 2, 3},
                               {BC::MemoryRead, 0x8150, 3}});
     check_instruction_cycles("LD (nn),A", {0x32, 0x50, 0x81},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::OperandRead, PC + 2, 3},
                               {BC::MemoryWrite, 0x8150, 3}});
 
     // 16. LD HL,(nn) / LD (nn),HL (unprefixed + DD/FD)
     check_instruction_cycles("LD HL,(nn)", {0x2A, 0x50, 0x81},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::OperandRead, PC + 2, 3},
                               {BC::MemoryRead, 0x8150, 3}, {BC::MemoryRead, 0x8151, 3}});
     check_instruction_cycles("FD LD (nn),IY", {0xFD, 0x22, 0x50, 0x81},
                              {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
-                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::OperandRead, PC + 2, 3}, {BC::OperandRead, PC + 3, 3},
                               {BC::MemoryWrite, 0x8150, 3}, {BC::MemoryWrite, 0x8151, 3}});
 
     // 17. ED LD dd,(nn) / LD (nn),dd
     check_instruction_cycles("ED LD BC,(nn)", {0xED, 0x4B, 0x50, 0x81},
                              {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
-                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::OperandRead, PC + 2, 3}, {BC::OperandRead, PC + 3, 3},
                               {BC::MemoryRead, 0x8150, 3}, {BC::MemoryRead, 0x8151, 3}});
     check_instruction_cycles("ED LD (nn),DE", {0xED, 0x53, 0x50, 0x81},
                              {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
-                              {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                              {BC::OperandRead, PC + 2, 3}, {BC::OperandRead, PC + 3, 3},
                               {BC::MemoryWrite, 0x8150, 3}, {BC::MemoryWrite, 0x8151, 3}});
 
     // 18. INC/DEC (HL)
@@ -502,7 +504,7 @@ static void test_all_table_groups() {
 
     // 20. INC/DEC (ii+n)
     {
-        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::MemoryRead, PC + 2, 3}};
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4}, {BC::OperandRead, PC + 2, 3}};
         append_internal(s, PC + 2, 5);
         s.push_back({BC::MemoryRead, 0x7001, 3});
         s.push_back({BC::Internal, 0x7001, 1});
@@ -515,7 +517,7 @@ static void test_all_table_groups() {
              {"SET 2,(IX+1)", 0xD6}, {"RES 3,(IX+1)", 0x9E}, {"SRL (IX+1)", 0x3E}, {"RLC (IX+1),B", 0x00}}) {
         check_instruction_cycles(p.first, {0xDD, 0xCB, 0x01, p.second},
                                  {{BC::OpcodeFetch, PC, 4}, {BC::OpcodeFetch, PC + 1, 4},
-                                  {BC::MemoryRead, PC + 2, 3}, {BC::MemoryRead, PC + 3, 3},
+                                  {BC::OperandRead, PC + 2, 3}, {BC::OperandRead, PC + 3, 3},
                                   {BC::Internal, PC + 3, 1}, {BC::Internal, PC + 3, 1},
                                   {BC::MemoryRead, 0x7001, 3}, {BC::Internal, 0x7001, 1},
                                   {BC::MemoryWrite, 0x7001, 3}});
@@ -556,34 +558,34 @@ static void test_all_table_groups() {
 
     // 26. CALL nn / CALL cc,nn
     check_instruction_cycles("CALL nn", {0xCD, 0x00, 0x20},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::OperandRead, PC + 2, 3},
                               {BC::Internal, PC + 2, 1},
                               {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3}});
     check_instruction_cycles("CALL NZ,nn (taken)", {0xC4, 0x00, 0x20},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3},
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::OperandRead, PC + 2, 3},
                               {BC::Internal, PC + 2, 1},
                               {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3}});
     check_instruction_cycles("CALL Z,nn (not taken)", {0xCC, 0x00, 0x20},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::MemoryRead, PC + 2, 3}});
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::OperandRead, PC + 2, 3}});
 
     // 27. JR n / JR cc,n
     {
-        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}};
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}};
         append_internal(s, PC + 1, 5);
         check_instruction_cycles("JR d", {0x18, 0x05}, s);
         check_instruction_cycles("JR NZ,d (taken)", {0x20, 0x05}, s);
         check_instruction_cycles("JR Z,d (not taken)", {0x28, 0x05},
-                                 {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}});
+                                 {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}});
     }
 
     // 28. DJNZ n (taken & not taken)
     {
-        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1}, {BC::MemoryRead, PC + 1, 3}};
+        std::vector<Spec> s = {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1}, {BC::OperandRead, PC + 1, 3}};
         append_internal(s, PC + 1, 5);
         check_instruction_cycles("DJNZ (taken)", {0x10, 0x04}, s,
                                  [](RecCPU& c) { c.set_B(2); });
         check_instruction_cycles("DJNZ (not taken)", {0x10, 0x04},
-                                 {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1}, {BC::MemoryRead, PC + 1, 3}},
+                                 {{BC::OpcodeFetch, PC, 4}, {BC::Internal, IR1, 1}, {BC::OperandRead, PC + 1, 3}},
                                  [](RecCPU& c) { c.set_B(1); });
     }
 
@@ -598,9 +600,9 @@ static void test_all_table_groups() {
 
     // 30. IN A,(n) / OUT (n),A
     check_instruction_cycles("IN A,(n)", {0xDB, 0xFE},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::IORead, 0x33FE, 4}});
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::IORead, 0x33FE, 4}});
     check_instruction_cycles("OUT (n),A", {0xD3, 0xFE},
-                             {{BC::OpcodeFetch, PC, 4}, {BC::MemoryRead, PC + 1, 3}, {BC::IOWrite, 0x33FE, 4}});
+                             {{BC::OpcodeFetch, PC, 4}, {BC::OperandRead, PC + 1, 3}, {BC::IOWrite, 0x33FE, 4}});
 
     // 31. IN r,(C) / OUT (C),r
     check_instruction_cycles("IN B,(C)", {0xED, 0x40},
@@ -727,7 +729,7 @@ static void test_interrupt_acceptance() {
         cpu.get_bus()->clear_log();
         cpu.step();
         auto expected = build_expected({
-            {BC::OpcodeFetch, 0x1234, 4}, {BC::Internal, IR1, 1},
+            {BC::DiscardedFetch, 0x1234, 4}, {BC::Internal, IR1, 1},
             {BC::MemoryWrite, 0xBFFF, 3}, {BC::MemoryWrite, 0xBFFE, 3},
             {BC::OpcodeFetch, 0x0066, 4}
         });
@@ -1064,7 +1066,7 @@ static void test_halt_and_run_step_equivalence() {
         std::vector<std::pair<uint16_t, long long>> expected_reads = {{0x3FFF, 14333}, {0x4000, 14343}};
         std::vector<BusEvent> expected_events = {
             {Z80::BusCycle::OpcodeFetch, 0x3FFF, 14331},
-            {Z80::BusCycle::OpcodeFetch, 0x4000, 14335},
+            {Z80::BusCycle::DiscardedFetch, 0x4000, 14335},
         };
         check(cpu.get_bus()->events == expected_events &&
                   cpu.get_bus()->read_calls == expected_reads &&
@@ -1181,7 +1183,7 @@ static void test_accept_pending_interrupt() {
             bool accepted = icpu->accept_pending_interrupt();
 
             auto expected = build_expected({
-                {BC::OpcodeFetch, PC, 4},
+                {BC::DiscardedFetch, PC, 4},
                 {BC::Internal, IR1, 1},
                 {BC::MemoryWrite, 0xBFFF, 3},
                 {BC::MemoryWrite, 0xBFFE, 3}
@@ -1630,6 +1632,116 @@ static void test_z80n_jp_c_io_cycle() {
           format_events(cpu.get_bus()->events));
 }
 
+struct MemoryCycle {
+    Z80::BusCycle cycle;
+    uint16_t address;
+
+    bool operator==(const MemoryCycle& other) const {
+        return cycle == other.cycle && address == other.address;
+    }
+};
+
+static std::vector<MemoryCycle> memory_cycles(const std::vector<BusEvent>& events) {
+    std::vector<MemoryCycle> out;
+    for (const auto& ev : events)
+        if (ev.cycle != Z80::BusCycle::Internal)
+            out.push_back({ev.cycle, ev.address});
+    return out;
+}
+
+static std::string format_memory_cycles(const std::vector<MemoryCycle>& cycles) {
+    std::ostringstream oss;
+    for (size_t i = 0; i < cycles.size(); ++i) {
+        if (i) oss << ", ";
+        oss << cycle_name(cycles[i].cycle) << "@0x" << std::hex << cycles[i].address;
+    }
+    return oss.str();
+}
+
+static void check_cycle_kinds(const std::string& name, RecCPU& cpu, const std::vector<MemoryCycle>& expected) {
+    auto actual = memory_cycles(cpu.get_bus()->events);
+    check(actual == expected, "cycle kinds: " + name,
+          "expected [" + format_memory_cycles(expected) + "], got [" + format_memory_cycles(actual) + "]");
+}
+
+static void check_step_cycle_kinds(const std::string& name, const std::vector<uint8_t>& code,
+                                   const std::vector<MemoryCycle>& expected) {
+    RecCPU cpu;
+    init_cpu(cpu, 0x1000, code);
+    cpu.step();
+    check_cycle_kinds(name, cpu, expected);
+}
+
+static void test_cycle_kinds() {
+    using BC = Z80::BusCycle;
+    const uint16_t PC = 0x1000;
+
+    check_step_cycle_kinds("opcode", {0x00}, {{BC::OpcodeFetch, PC}});
+    check_step_cycle_kinds("CB prefix", {0xCB, 0x00}, {{BC::OpcodeFetch, PC}, {BC::OpcodeFetch, PC + 1}});
+    check_step_cycle_kinds("ED prefix", {0xED, 0x44}, {{BC::OpcodeFetch, PC}, {BC::OpcodeFetch, PC + 1}});
+    check_step_cycle_kinds("DD prefix", {0xDD, 0x23}, {{BC::OpcodeFetch, PC}, {BC::OpcodeFetch, PC + 1}});
+    check_step_cycle_kinds("FD prefix", {0xFD, 0x23}, {{BC::OpcodeFetch, PC}, {BC::OpcodeFetch, PC + 1}});
+
+    check_step_cycle_kinds("DDCB displacement and last byte", {0xDD, 0xCB, 0x04, 0x46},
+                           {{BC::OpcodeFetch, PC}, {BC::OpcodeFetch, PC + 1},
+                            {BC::OperandRead, PC + 2}, {BC::OperandRead, PC + 3},
+                            {BC::MemoryRead, 0x7004}});
+    check_step_cycle_kinds("FDCB displacement and last byte", {0xFD, 0xCB, 0x02, 0xC6},
+                           {{BC::OpcodeFetch, PC}, {BC::OpcodeFetch, PC + 1},
+                            {BC::OperandRead, PC + 2}, {BC::OperandRead, PC + 3},
+                            {BC::MemoryRead, 0x7102}, {BC::MemoryWrite, 0x7102}});
+    check_step_cycle_kinds("DD displacement", {0xDD, 0x46, 0x05},
+                           {{BC::OpcodeFetch, PC}, {BC::OpcodeFetch, PC + 1},
+                            {BC::OperandRead, PC + 2}, {BC::MemoryRead, 0x7005}});
+
+    check_step_cycle_kinds("8-bit operand", {0x06, 0x12}, {{BC::OpcodeFetch, PC}, {BC::OperandRead, PC + 1}});
+    check_step_cycle_kinds("16-bit operand", {0x01, 0x34, 0x12},
+                           {{BC::OpcodeFetch, PC}, {BC::OperandRead, PC + 1}, {BC::OperandRead, PC + 2}});
+    check_step_cycle_kinds("ED 16-bit operand and data", {0xED, 0x4B, 0x50, 0x81},
+                           {{BC::OpcodeFetch, PC}, {BC::OpcodeFetch, PC + 1},
+                            {BC::OperandRead, PC + 2}, {BC::OperandRead, PC + 3},
+                            {BC::MemoryRead, 0x8150}, {BC::MemoryRead, 0x8151}});
+    check_step_cycle_kinds("16-bit operand then data", {0x3A, 0x50, 0x81},
+                           {{BC::OpcodeFetch, PC}, {BC::OperandRead, PC + 1}, {BC::OperandRead, PC + 2},
+                            {BC::MemoryRead, 0x8150}});
+
+    check_step_cycle_kinds("read through (HL)", {0x7E}, {{BC::OpcodeFetch, PC}, {BC::MemoryRead, 0x8000}});
+    check_step_cycle_kinds("read from stack", {0xC1},
+                           {{BC::OpcodeFetch, PC}, {BC::MemoryRead, 0xC000}, {BC::MemoryRead, 0xC001}});
+
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x76, 0x00});
+        cpu.step();
+        cpu.step();
+        cpu.step();
+        check_cycle_kinds("HALT", cpu,
+                          {{BC::OpcodeFetch, PC}, {BC::DiscardedFetch, PC + 1}, {BC::DiscardedFetch, PC + 1}});
+    }
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x00});
+        cpu.get_bus()->ram[0x0066] = 0x00;
+        cpu.request_NMI();
+        cpu.step();
+        check_cycle_kinds("NMI", cpu,
+                          {{BC::DiscardedFetch, PC}, {BC::MemoryWrite, 0xBFFF}, {BC::MemoryWrite, 0xBFFE},
+                           {BC::OpcodeFetch, 0x0066}});
+    }
+    {
+        RecCPU cpu;
+        init_cpu(cpu, PC, {0x76, 0x00});
+        cpu.get_bus()->ram[0x0066] = 0x00;
+        cpu.step();
+        cpu.step();
+        cpu.request_NMI();
+        cpu.step();
+        check_cycle_kinds("NMI during HALT", cpu,
+                          {{BC::OpcodeFetch, PC}, {BC::DiscardedFetch, PC + 1}, {BC::DiscardedFetch, PC + 1},
+                           {BC::MemoryWrite, 0xBFFF}, {BC::MemoryWrite, 0xBFFE}, {BC::OpcodeFetch, 0x0066}});
+    }
+}
+
 int main() {
     std::cout << "Running Z80 Bus Cycle / IO / HALT Tests...\n";
 
@@ -1641,6 +1753,7 @@ int main() {
     test_halt_and_run_step_equivalence();
     test_compile_time_compatibility();
     test_z80n_jp_c_io_cycle();
+    test_cycle_kinds();
 
     std::cout << "Tests passed: " << tests_passed << "\n";
     std::cout << "Tests failed: " << tests_failed << "\n";
