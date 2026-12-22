@@ -5431,48 +5431,120 @@ protected:
              }
              return false;
         }
-        bool label_prefix_consumed() const {
+        bool label_prefix_consumed(const typename Strings::Tokens& tokens) const {
             const auto& label_options = m_policy.context().assembler.m_config.labels;
-            if (!label_options.enabled || m_tokens.count() < 2)
+            if (!label_options.enabled || tokens.count() < 2)
                 return false;
-            const auto& first = m_tokens[0];
+            const auto& first = tokens[0];
             const std::string& label_str = first.original();
             if (label_options.allow_colon && label_str.length() > 1 && label_str.back() == ':')
                 return true;
-            if (label_options.allow_no_colon && !m_policy.context().assembler.m_keywords.is_reserved(first.upper()))
-                return !m_policy.context().assembler.m_keywords.is_assignment_directive(m_tokens[1].upper()) && m_tokens[1].upper() != "PROC" && m_tokens[1].upper() != "ENDP";
+            if (label_options.allow_no_colon && !m_policy.context().assembler.m_keywords.is_reserved(first.upper())) {
+                const std::string& next_upper = tokens[1].upper();
+                return !m_policy.context().assembler.m_keywords.is_assignment_directive(next_upper) && next_upper != "PROC" && next_upper != "ENDP";
+            }
             return false;
         }
-        std::set<size_t> define_key_token_indices() const {
-            std::set<size_t> indices;
+        bool is_literal_directive_token(const typename Strings::Tokens& tokens, const std::vector<size_t>& origins, const std::vector<std::pair<size_t, size_t>>& spans, const std::string& line, size_t token_pos, const std::string& directive) const {
+            if (token_pos >= tokens.count() || token_pos >= origins.size())
+                return false;
+            if (tokens[token_pos].upper() != directive)
+                return false;
+            const size_t raw_index = origins[token_pos];
+            if (raw_index >= spans.size())
+                return false;
+            return line.substr(spans[raw_index].first, spans[raw_index].second - spans[raw_index].first) == tokens[token_pos].original();
+        }
+        bool is_directive_key_token(const typename Strings::Tokens& tokens, const std::vector<size_t>& origins, const std::vector<std::pair<size_t, size_t>>& spans, const std::string& line, size_t key_pos) const {
             const auto& directives = m_policy.context().assembler.m_config.directives;
             const auto& keywords = m_policy.context().assembler.m_keywords;
-            if (directives.constants.enabled && directives.constants.allow_define && m_tokens.count() >= 2) {
+            if (key_pos >= tokens.count())
+                return false;
+            if (directives.constants.enabled && directives.constants.allow_define && tokens.count() >= 2) {
                 size_t define_idx = 0;
-                if (keywords.is_valid_label_name(m_tokens[0].original()) && !keywords.is_reserved(m_tokens[0].upper()))
+                if (keywords.is_valid_label_name(tokens[0].original()) && !keywords.is_reserved(tokens[0].upper()))
                     define_idx = 1;
-                if (m_tokens.count() > define_idx && m_tokens[define_idx].upper() == "DEFINE" && m_tokens.count() > define_idx + 1)
-                    indices.insert(define_idx + 1);
+                if (tokens.count() > define_idx && key_pos == define_idx + 1 && is_literal_directive_token(tokens, origins, spans, line, define_idx, "DEFINE"))
+                    return true;
             }
-            if (directives.enabled && directives.constants.enabled && directives.constants.allow_undefine) {
-                if (m_tokens.count() >= 2 && m_tokens[0].upper() == "UNDEFINE")
-                    indices.insert(1);
-                else if (m_tokens.count() >= 3 && m_tokens[1].upper() == "UNDEFINE" && label_prefix_consumed())
-                    indices.insert(2);
+            if (directives.enabled && directives.constants.enabled && directives.constants.allow_undefine && tokens.count() >= 2) {
+                if (key_pos == 1 && is_literal_directive_token(tokens, origins, spans, line, 0, "UNDEFINE"))
+                    return true;
+                if (key_pos == 2 && tokens.count() >= 3 && tokens[1].upper() == "UNDEFINE" && is_literal_directive_token(tokens, origins, spans, line, 1, "UNDEFINE")) {
+                    bool is_macro_call = directives.allow_macros && m_policy.context().macros.definitions.count(tokens[0].original()) > 0;
+                    if (!is_macro_call && label_prefix_consumed(tokens))
+                        return true;
+                }
             }
-            if (directives.enabled && directives.allow_conditionals && m_tokens.count() >= 2 && (m_tokens[0].upper() == "IFDEF" || m_tokens[0].upper() == "IFNDEF"))
-                indices.insert(1);
-            return indices;
+            if (directives.enabled && directives.allow_conditionals && tokens.count() >= 2 && key_pos == 1 && (is_literal_directive_token(tokens, origins, spans, line, 0, "IFDEF") || is_literal_directive_token(tokens, origins, spans, line, 0, "IFNDEF")))
+                return true;
+            return false;
+        }
+        bool expand_define_text(const std::string& text, const std::vector<std::pair<size_t, size_t>>& protected_ranges, bool report_cycles, std::string& out) const {
+            const auto& defines_map = m_policy.context().defines.map;
+            out.clear();
+            out.reserve(text.length());
+            auto is_protected = [&protected_ranges](size_t start, size_t end) {
+                for (const auto& range : protected_ranges)
+                    if (start >= range.first && end <= range.second)
+                        return true;
+                return false;
+            };
+            char quote_char = 0;
+            size_t pos = 0;
+            const size_t len = text.length();
+            while (pos < len) {
+                char c = text[pos];
+                if (quote_char) {
+                    out += c;
+                    pos++;
+                    if (c == '\\' && pos < len) {
+                        out += text[pos];
+                        pos++;
+                    } else if (c == quote_char)
+                        quote_char = 0;
+                } else {
+                    if (c == '"' || c == '\'') {
+                        quote_char = c;
+                        out += c;
+                        pos++;
+                    } else if (Strings::is_label_char(c) && !isdigit(c)) {
+                        size_t start = pos;
+                        while (pos < len && Strings::is_label_char(text[pos]))
+                            pos++;
+                        std::string word = text.substr(start, pos - start);
+                        if (defines_map.count(word)) {
+                            if (is_protected(start, pos))
+                                out += word;
+                            else {
+                                std::string replacement = word;
+                                std::set<std::string> visited;
+                                while (defines_map.count(replacement)) {
+                                    if (visited.count(replacement)) {
+                                        if (report_cycles)
+                                            m_policy.context().assembler.report_error("Circular DEFINE reference detected for '" + replacement + "'");
+                                        return false;
+                                    }
+                                    visited.insert(replacement);
+                                    replacement = defines_map.at(replacement);
+                                }
+                                out += replacement;
+                            }
+                        } else
+                            out += word;
+                    } else {
+                        out += c;
+                        pos++;
+                    }
+                }
+            }
+            return true;
         }
         std::vector<std::pair<size_t, size_t>> define_key_ranges(const std::string& line) const {
-            auto indices = define_key_token_indices();
-            std::vector<std::pair<size_t, size_t>> ranges;
-            if (indices.empty())
-                return ranges;
+            std::vector<std::pair<size_t, size_t>> spans;
             size_t pos = 0;
-            size_t token_index = 0;
             const size_t len = line.length();
-            while (pos < len && !indices.empty()) {
+            while (pos < len) {
                 while (pos < len && std::isspace(static_cast<unsigned char>(line[pos])))
                     ++pos;
                 if (pos >= len)
@@ -5480,9 +5552,42 @@ protected:
                 const size_t start = pos;
                 while (pos < len && !std::isspace(static_cast<unsigned char>(line[pos])))
                     ++pos;
-                if (indices.erase(token_index))
-                    ranges.push_back({start, pos});
-                ++token_index;
+                spans.push_back({start, pos});
+            }
+            std::vector<std::pair<size_t, size_t>> ranges;
+            for (size_t i = 1; i < spans.size(); ++i) {
+                std::string probe_text;
+                std::vector<size_t> origins;
+                bool expanded = true;
+                for (size_t raw = 0; raw < i; ++raw) {
+                    std::string expanded_token;
+                    if (!expand_define_text(line.substr(spans[raw].first, spans[raw].second - spans[raw].first), {}, false, expanded_token)) {
+                        expanded = false;
+                        break;
+                    }
+                    typename Strings::Tokens segment;
+                    segment.process(expanded_token);
+                    for (size_t t = 0; t < segment.count(); ++t) {
+                        probe_text += segment[t].original();
+                        probe_text += ' ';
+                        origins.push_back(raw);
+                    }
+                }
+                if (!expanded)
+                    break;
+                probe_text += line.substr(spans[i].first, spans[i].second - spans[i].first);
+                origins.push_back(i);
+                typename Strings::Tokens probe;
+                probe.process(probe_text);
+                if (probe.count() == 0 || probe.count() != origins.size())
+                    break;
+                const size_t key_pos = probe.count() - 1;
+                if (is_directive_key_token(probe, origins, spans, line, key_pos)) {
+                    ranges.push_back(spans[i]);
+                    break;
+                }
+                if (key_pos > 2)
+                    break;
             }
             return ranges;
         }
@@ -5492,61 +5597,8 @@ protected:
                 return;
             std::string input_line = m_tokens.get_original_string();
             const auto protected_ranges = define_key_ranges(input_line);
-            auto is_protected = [&protected_ranges](size_t start, size_t end) {
-                for (const auto& range : protected_ranges)
-                    if (start >= range.first && end <= range.second)
-                        return true;
-                return false;
-            };
             std::string rebuilt_line;
-            rebuilt_line.reserve(input_line.length());
-            char quote_char = 0;
-            size_t pos = 0;
-            const size_t len = input_line.length();
-            while (pos < len) {
-                char c = input_line[pos];
-                if (quote_char) {
-                    rebuilt_line += c;
-                    pos++;
-                    if (c == '\\' && pos < len) {
-                        rebuilt_line += input_line[pos];
-                        pos++;
-                    } else if (c == quote_char)
-                        quote_char = 0;
-                } else {
-                    if (c == '"' || c == '\'') {
-                        quote_char = c;
-                        rebuilt_line += c;
-                        pos++;
-                    } else if (Strings::is_label_char(c) && !isdigit(c)) {
-                        size_t start = pos;
-                        while (pos < len && Strings::is_label_char(input_line[pos]))
-                            pos++;
-                        std::string word = input_line.substr(start, pos - start);   
-                        if (defines_map.count(word)) {
-                            if (is_protected(start, pos))
-                                rebuilt_line += word;
-                            else {
-                                std::string replacement = word;
-                                std::set<std::string> visited;
-                                while (defines_map.count(replacement)) {
-                                    if (visited.count(replacement)) {
-                                        m_policy.context().assembler.report_error("Circular DEFINE reference detected for '" + replacement + "'");
-                                        break;
-                                    }
-                                    visited.insert(replacement);
-                                    replacement = defines_map.at(replacement);
-                                }
-                                rebuilt_line += replacement;
-                            }
-                        } else
-                            rebuilt_line += word;
-                    } else {
-                        rebuilt_line += c;
-                        pos++;
-                    }
-                }
-            }
+            expand_define_text(input_line, protected_ranges, true, rebuilt_line);
             m_tokens.process(rebuilt_line);
         }
         bool process_defines() {

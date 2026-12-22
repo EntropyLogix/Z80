@@ -7370,11 +7370,44 @@ TEST_CASE(AssemblerOrder_DefineReplacementRegression) {
     CHECK_TEST(ifdef.success && ifdef.bytes == std::vector<uint8_t>{1}, "IFDEF sees DEFINE key instead of value");
     auto ifndef = compile_order_program("DEFINE FLAG 1\nIFNDEF FLAG\nDB 1\nELSE\nDB 2\nENDIF");
     CHECK_TEST(ifndef.success && ifndef.bytes == std::vector<uint8_t>{2}, "IFNDEF sees DEFINE key instead of value");
-    auto labelled_undefine = compile_order_program("DEFINE SYM 1\nLabel: UNDEFINE SYM\nDEFINE SYM 1\nLabel2 UNDEFINE SYM\nDB DEFINED(\"SYM\")");
-    CHECK_TEST(labelled_undefine.success && labelled_undefine.bytes == std::vector<uint8_t>{0}, "label before UNDEFINE keeps key name");
+    auto colon_label_undefine = compile_order_program("DEFINE SYM 1\nLabel: UNDEFINE SYM\nDB DEFINED(\"SYM\")\nDEFINE SYM 2\nDB SYM");
+    CHECK_TEST(colon_label_undefine.success && colon_label_undefine.bytes == std::vector<uint8_t>{0, 2}, "colon label before UNDEFINE removes key and allows re-DEFINE");
+    auto plain_label_undefine = compile_order_program("DEFINE SYM 1\nLabel2 UNDEFINE SYM\nDB DEFINED(\"SYM\")\nDEFINE SYM 2\nDB SYM");
+    CHECK_TEST(plain_label_undefine.success && plain_label_undefine.bytes == std::vector<uint8_t>{0, 2}, "plain label before UNDEFINE removes key and allows re-DEFINE");
     auto leading = compile_order_program("DEFINE MYVAL 1\nIGNORED DEFINE MYVAL 0x77\nDB MYVAL");
     CHECK_TEST(leading.success && leading.bytes == std::vector<uint8_t>{0x77}, "leading word before DEFINE keeps key name");
     CHECK_TEST(leading.symbols.count("IGNORED") == 0, "leading word before DEFINE is not a label symbol");
+}
+
+TEST_CASE(AssemblerOrder_DefineKeyRecognition) {
+    const std::string macro_argument = "UNDEFINE 7";
+    std::vector<uint8_t> expected_macro(macro_argument.begin(), macro_argument.end());
+    expected_macro.push_back(7);
+    const std::string macro_program = R"(DEFINE SYM 7
+EMIT MACRO
+DB "\1"
+ENDM
+EMIT UNDEFINE SYM
+DB SYM)";
+    auto macro_call = compile_order_program(macro_program);
+    CHECK_TEST(macro_call.success && macro_call.bytes == expected_macro, "macro call argument keeps DEFINE substitution");
+    const std::string expanded_macro_name_program = R"(DEFINE WRITER EMIT
+DEFINE SYM 7
+EMIT MACRO
+DB "\1"
+ENDM
+WRITER UNDEFINE SYM
+DB SYM)";
+    auto expanded_macro_name_call = compile_order_program(expanded_macro_name_program);
+    CHECK_TEST(expanded_macro_name_call.success && expanded_macro_name_call.bytes == expected_macro, "expanded macro name call argument keeps DEFINE substitution");
+    Z80::Assembler<Z80::StandardBus>::Config no_plain_labels;
+    no_plain_labels.labels.allow_no_colon = false;
+    auto macro_without_plain_labels = compile_order_program(macro_program, no_plain_labels);
+    CHECK_TEST(macro_without_plain_labels.success && macro_without_plain_labels.bytes == expected_macro, "macro call argument keeps DEFINE substitution without plain labels");
+    auto substituted_overwrite = compile_order_program("DEFINE ld PREFIX\nDEFINE SYM 1\nld DEFINE SYM 2\nDB SYM");
+    CHECK_TEST(substituted_overwrite.success && substituted_overwrite.bytes == std::vector<uint8_t>{2}, "expanded leading word before DEFINE keeps key name and overwrites value");
+    auto substituted_remove = compile_order_program("DEFINE ld PREFIX\nDEFINE SYM 1\nld UNDEFINE SYM\nDB DEFINED(\"SYM\")");
+    CHECK_TEST(substituted_remove.success && substituted_remove.bytes == std::vector<uint8_t>{0}, "expanded leading word before UNDEFINE keeps key name and removes key");
 }
 
 TEST_CASE(AssemblerOrder_DefineKeysAndValues) {
@@ -7388,12 +7421,12 @@ TEST_CASE(AssemblerOrder_DefineKeysAndValues) {
 }
 
 TEST_CASE(AssemblerOrder_DefineKeysInRepeatAndMacro) {
-    auto repeat = compile_order_program("DEFINE SYM 0\nREPT 3\nUNDEFINE SYM\nDEFINE SYM \\@\nDB SYM\nENDR");
+    auto repeat = compile_order_program("DEFINE SYM 0\nREPT 3\nUNDEFINE SYM\nDB DEFINED(\"SYM\")\nDEFINE SYM \\@\nDB SYM\nENDR");
     CHECK_TEST(repeat.success, "REPT with UNDEFINE and re-DEFINE compiles");
-    CHECK_TEST(repeat.bytes == std::vector<uint8_t>{1, 2, 3}, "REPT undefines and redefines DEFINE key each iteration");
-    auto macro = compile_order_program("DEFINE SYM 0\nSETVAL MACRO\nUNDEFINE SYM\nDEFINE SYM \\1\nENDM\nSETVAL 9\nDB SYM");
+    CHECK_TEST(repeat.bytes == std::vector<uint8_t>{0, 1, 0, 2, 0, 3}, "REPT observes missing key after UNDEFINE and new value after re-DEFINE each iteration");
+    auto macro = compile_order_program("DEFINE SYM 0\nSETVAL MACRO\nUNDEFINE SYM\nDB DEFINED(\"SYM\")\nDEFINE SYM \\1\nDB SYM\nENDM\nSETVAL 9");
     CHECK_TEST(macro.success, "macro with UNDEFINE and re-DEFINE compiles");
-    CHECK_TEST(macro.bytes == std::vector<uint8_t>{9}, "macro undefines and redefines DEFINE key");
+    CHECK_TEST(macro.bytes == std::vector<uint8_t>{0, 9}, "macro observes missing key after UNDEFINE and new value after re-DEFINE");
 }
 
 int main() {
