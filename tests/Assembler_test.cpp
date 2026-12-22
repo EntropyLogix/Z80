@@ -7263,11 +7263,36 @@ TEST_CASE(AssemblerOrder_DirectiveAliases) {
         echo_count++;
     CHECK_TEST(echo_count == 3, "ECHO runs in both symbols passes and assembly pass");
 
-    // Regression: process_error_directives reports "ERROR directive requires a message." for every ERROR with arguments; the fix belongs to a separate issue.
     auto error_directive = compile_order_program("ERROR \"boom\"");
-    CHECK_TEST(!error_directive.success && error_directive.error.find("ERROR directive requires a message.") != std::string::npos, "regression: ERROR directive with a message reports the missing-message error");
+    CHECK_TEST(!error_directive.success && error_directive.error.find("main.asm:1: error: ERROR: boom") != std::string::npos, "ERROR directive with quoted message reports message with file and line");
     auto assert_directive = compile_order_program("ASSERT 0");
     CHECK_TEST(!assert_directive.success && assert_directive.error.find("ASSERT failed: 0") != std::string::npos, "ASSERT directive");
+}
+
+TEST_CASE(AssemblerOrder_ErrorDirectiveMessages) {
+    auto quoted_spaces = compile_order_program("ERROR \"boom boom\"");
+    CHECK_TEST(!quoted_spaces.success && quoted_spaces.error.find("main.asm:1: error: ERROR: boom boom") != std::string::npos, "ERROR directive strips outer quotes from a multi-word string");
+
+    auto unquoted = compile_order_program("ERROR zly   rozmiar");
+    CHECK_TEST(!unquoted.success && unquoted.error.find("main.asm:1: error: ERROR: zly   rozmiar") != std::string::npos, "ERROR directive keeps unquoted argument text from the line");
+
+    auto defined = compile_order_program("DEFINE MSG zly rozmiar\nERROR MSG");
+    CHECK_TEST(!defined.success && defined.error.find("main.asm:2: error: ERROR: zly rozmiar") != std::string::npos, "ERROR directive uses argument after DEFINE substitution");
+
+    auto quoted_and_more = compile_order_program("ERROR \"boom\" extra");
+    CHECK_TEST(!quoted_and_more.success && quoted_and_more.error.find("ERROR: \"boom\" extra") != std::string::npos, "ERROR directive keeps quotes when argument is not one string");
+
+    auto single_quoted = compile_order_program("ERROR 'boom'");
+    CHECK_TEST(!single_quoted.success && single_quoted.error.find("ERROR: boom") != std::string::npos, "ERROR directive strips outer single quotes from a string");
+
+    auto missing = compile_order_program("ERROR");
+    CHECK_TEST(!missing.success && missing.error.find("ERROR directive requires a message.") != std::string::npos, "ERROR directive without argument reports missing message");
+    CHECK_TEST(missing.error.find("ERROR: ") == std::string::npos, "ERROR directive without argument does not report an empty message");
+
+    auto inactive_quoted = compile_order_program("IF 0\nERROR \"boom\"\nENDIF\nNOP");
+    CHECK_TEST(inactive_quoted.success && inactive_quoted.bytes == std::vector<uint8_t>{0x00}, "ERROR directive in inactive conditional block has no effect");
+    auto inactive_missing = compile_order_program("IF 0\nERROR\nENDIF\nNOP");
+    CHECK_TEST(inactive_missing.success && inactive_missing.bytes == std::vector<uint8_t>{0x00}, "ERROR directive without argument in inactive conditional block has no effect");
 }
 
 TEST_CASE(AssemblerOrder_SymbolsPhasePasses) {

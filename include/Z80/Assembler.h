@@ -5888,12 +5888,46 @@ protected:
             const std::string& directive_upper = directive_token.upper();
             if (directive_upper == "ERROR") {
                 if (m_tokens.count() < 2) {
-                    m_policy.on_error_directive("");
+                    m_policy.context().assembler.report_error("ERROR directive requires a message.");
                     return true;
                 }
-                m_policy.context().assembler.report_error("ERROR directive requires a message.");
-                m_tokens.merge(1, m_tokens.count() - 1);
-                m_policy.on_error_directive(m_tokens[1].original());
+                const std::string& line = m_tokens.get_original_string();
+                size_t token_total = 0;
+                for (size_t i = 0; i < line.size();) {
+                    while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i])))
+                        ++i;
+                    if (i >= line.size())
+                        break;
+                    while (i < line.size() && !std::isspace(static_cast<unsigned char>(line[i])))
+                        ++i;
+                    ++token_total;
+                }
+                size_t tokens_to_skip = (token_total >= m_tokens.count() ? token_total - m_tokens.count() : 0) + 1;
+                size_t pos = 0;
+                for (size_t skipped = 0; skipped < tokens_to_skip && pos < line.size(); ++skipped) {
+                    while (pos < line.size() && std::isspace(static_cast<unsigned char>(line[pos])))
+                        ++pos;
+                    while (pos < line.size() && !std::isspace(static_cast<unsigned char>(line[pos])))
+                        ++pos;
+                }
+                std::string message = line.substr(pos);
+                Strings::trim_whitespace(message);
+                if (message.size() >= 2 && (message.front() == '"' || message.front() == '\'') && message.back() == message.front()) {
+                    const char quote = message.front();
+                    size_t quote_pos = 1;
+                    while (quote_pos < message.size()) {
+                        if (message[quote_pos] == '\\' && quote_pos + 1 < message.size()) {
+                            quote_pos += 2;
+                            continue;
+                        }
+                        if (message[quote_pos] == quote)
+                            break;
+                        ++quote_pos;
+                    }
+                    if (quote_pos == message.size() - 1)
+                        message = message.substr(1, message.size() - 2);
+                }
+                m_policy.on_error_directive(message);
                 return true;
             } else if (directive_upper == "ASSERT") {
                 if (m_tokens.count() < 2)
