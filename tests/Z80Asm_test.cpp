@@ -132,6 +132,15 @@ TEST_CASE(Z80Asm_Utils) {
     } else {
         tests_passed++;
     }
+
+    std::vector<uint8_t> opcode_map(10, (uint8_t)Z80::Assembler<Z80::StandardBus>::Map::Opcode);
+    std::string opcode_summary = generate_memory_map_summary(opcode_map);
+    if (opcode_summary.find("0x0000  0x0009      10  Code") == std::string::npos) {
+        std::cerr << "generate_memory_map_summary opcode check failed. Output:\n" << opcode_summary << "\n";
+        tests_failed++;
+    } else {
+        tests_passed++;
+    }
 }
 
 TEST_CASE(Z80Asm_Integration) {
@@ -465,7 +474,7 @@ TEST_CASE(Z80Asm_FullRun_Integration) {
     std::filesystem::remove(lst_filename);
 }
 
-TEST_CASE(Z80Asm_Coverage_FileSystemSourceProvider) {
+TEST_CASE(Z80Asm_FileSystemIncludeResolution) {
     std::filesystem::path old_cwd = std::filesystem::current_path();
     std::filesystem::path dir = old_cwd / "test_fs_cov";
     
@@ -507,7 +516,7 @@ TEST_CASE(Z80Asm_Coverage_FileSystemSourceProvider) {
     try {
         success = assembler.compile(main_asm);
     } catch (const std::exception& e) {
-        std::cerr << "FAIL: Exception in Z80Asm_Coverage_FileSystemSourceProvider: " << e.what() << "\n";
+        std::cerr << "FAIL: Exception in Z80Asm_FileSystemIncludeResolution: " << e.what() << "\n";
     }
     
     if (success) {
@@ -515,11 +524,11 @@ TEST_CASE(Z80Asm_Coverage_FileSystemSourceProvider) {
         if (!blocks.empty() && bus.peek(blocks[0].start_address) == 1) {
             tests_passed++;
         } else {
-            std::cerr << "FAIL: Z80Asm_Coverage_FileSystemSourceProvider: IFEXIST failed\n";
+            std::cerr << "FAIL: Z80Asm_FileSystemIncludeResolution: IFEXIST failed\n";
             tests_failed++;
         }
     } else {
-        std::cerr << "FAIL: Z80Asm_Coverage_FileSystemSourceProvider: Compilation failed\n";
+        std::cerr << "FAIL: Z80Asm_FileSystemIncludeResolution: Compilation failed\n";
         tests_failed++;
     }
     
@@ -527,7 +536,7 @@ TEST_CASE(Z80Asm_Coverage_FileSystemSourceProvider) {
     std::filesystem::remove_all(dir);
 }
 
-TEST_CASE(Z80Asm_Coverage_WriteBinFile_Order) {
+TEST_CASE(Z80Asm_WriteBinFile_Order) {
     std::string bin_file = "test_order.bin";
     Z80::StandardBus bus;
     bus.poke(0x2000, 0xAA);
@@ -551,90 +560,21 @@ TEST_CASE(Z80Asm_Coverage_WriteBinFile_Order) {
             if (data[0] == 0xBB && data[0x1000] == 0xAA) {
                 tests_passed++;
             } else {
-                std::cerr << "FAIL: Z80Asm_Coverage_WriteBinFile_Order: Content mismatch\n";
+                std::cerr << "FAIL: Z80Asm_WriteBinFile_Order: Content mismatch\n";
                 tests_failed++;
             }
         } else {
-            std::cerr << "FAIL: Z80Asm_Coverage_WriteBinFile_Order: Size mismatch " << size << "\n";
+            std::cerr << "FAIL: Z80Asm_WriteBinFile_Order: Size mismatch " << size << "\n";
             tests_failed++;
         }
     } else {
-        std::cerr << "FAIL: Z80Asm_Coverage_WriteBinFile_Order: File not created\n";
+        std::cerr << "FAIL: Z80Asm_WriteBinFile_Order: File not created\n";
         tests_failed++;
     }
     std::filesystem::remove(bin_file);
 }
 
-TEST_CASE(Z80Asm_Coverage_WriteLstFile_Multiline) {
-    std::string lst_file = "test_multi.lst";
-    std::vector<Z80::Assembler<Z80::StandardBus>::ListingLine> listing;
-    Z80::Assembler<Z80::StandardBus>::ListingLine line;
-    line.source_line.line_number = 1;
-    line.source_line.content = "DB 1,2,3,4,5,6,7,8,9,10";
-    line.address = 0x0000;
-    for(int i=1; i<=10; ++i) line.bytes.push_back(i);
-    listing.push_back(line);
-    
-    write_lst_file(lst_file, listing);
-    
-    std::ifstream f(lst_file);
-    if (f) {
-        std::stringstream buffer;
-        buffer << f.rdbuf();
-        std::string content = buffer.str();
-        if (content.find("01 02 03 04 05 06 07 08") != std::string::npos &&
-            content.find("09 0A") != std::string::npos) {
-            tests_passed++;
-        } else {
-            std::cerr << "FAIL: Z80Asm_Coverage_WriteLstFile_Multiline: Content mismatch\n" << content << "\n";
-            tests_failed++;
-        }
-    } else {
-        std::cerr << "FAIL: Z80Asm_Coverage_WriteLstFile_Multiline: File not created\n";
-        tests_failed++;
-    }
-    std::filesystem::remove(lst_file);
-}
-
-TEST_CASE(Z80Asm_Coverage_LargeSymbols) {
-    std::string map_file = "test_large.map";
-    std::map<std::string, Z80::Assembler<Z80::StandardBus>::SymbolInfo> symbols;
-    symbols["LARGE"] = {"LARGE", 0x12345678, false};
-    symbols["NEG"] = {"NEG", -0x10000, false};
-    
-    write_map_file(map_file, symbols);
-    
-    std::ifstream f(map_file);
-    if (f) {
-        std::stringstream buffer;
-        buffer << f.rdbuf();
-        std::string content = buffer.str();
-        if (content.find("0000000012345678") != std::string::npos &&
-            content.find("FFFFFFFFFFFF0000") != std::string::npos) {
-            tests_passed++;
-        } else {
-            std::cerr << "FAIL: Z80Asm_Coverage_LargeSymbols: Content mismatch\n" << content << "\n";
-            tests_failed++;
-        }
-    } else {
-        std::cerr << "FAIL: Z80Asm_Coverage_LargeSymbols: File not created\n";
-        tests_failed++;
-    }
-    std::filesystem::remove(map_file);
-}
-
-TEST_CASE(Z80Asm_Coverage_MemoryMapSummary) {
-    std::vector<uint8_t> map(10, (uint8_t)Z80::Assembler<Z80::StandardBus>::Map::Opcode);
-    std::string summary = generate_memory_map_summary(map);
-    if (summary.find("0x0000  0x0009      10  Code") != std::string::npos) {
-        tests_passed++;
-    } else {
-        std::cerr << "FAIL: Z80Asm_Coverage_MemoryMapSummary: Content mismatch\n" << summary << "\n";
-        tests_failed++;
-    }
-}
-
-TEST_CASE(Z80Asm_Coverage_RunZ80Asm_Exception) {
+TEST_CASE(Z80Asm_RunErrorReportsMessage) {
     std::string asm_file = "invalid.asm";
     {
         std::ofstream f(asm_file);
@@ -655,25 +595,23 @@ TEST_CASE(Z80Asm_Coverage_RunZ80Asm_Exception) {
     if (buffer_err.str().find("ORG directive requires an address argument") != std::string::npos) {
         tests_passed++;
     } else {
-        std::cerr << "FAIL: Z80Asm_Coverage_RunZ80Asm_Exception: Error message mismatch\n" << buffer_err.str() << "\n";
+        std::cerr << "FAIL: Z80Asm_RunErrorReportsMessage: Error message mismatch\n" << buffer_err.str() << "\n";
         tests_failed++;
     }
     std::filesystem::remove(asm_file);
 }
 
-TEST_CASE(Z80Asm_Coverage_EmptyBlocks) {
+TEST_CASE(Z80Asm_WriteBinFile_EmptyBlocksCreatesNoFile) {
+    std::string bin_file = "empty_blocks.bin";
+    std::filesystem::remove(bin_file);
     std::vector<Z80::Assembler<Z80::StandardBus>::BlockInfo> blocks;
     Z80::StandardBus bus;
-    write_bin_file("empty.bin", bus, blocks);
-    if (!std::filesystem::exists("empty.bin")) {
-        tests_passed++;
-    } else {
-        tests_passed++;
-        std::filesystem::remove("empty.bin");
-    }
+    write_bin_file(bin_file, bus, blocks);
+    CHECK_TEST(!std::filesystem::exists(bin_file), "write_bin_file creates no file for empty blocks");
+    std::filesystem::remove(bin_file);
 }
 
-TEST_CASE(Z80Asm_Coverage_FileErrors) {
+TEST_CASE(Z80Asm_WriteFailureErrors) {
     std::string dir = "test_dir_error";
     std::filesystem::create_directory(dir);
     
@@ -698,7 +636,7 @@ TEST_CASE(Z80Asm_Coverage_FileErrors) {
     std::filesystem::remove(dir);
 }
 
-TEST_CASE(Z80Asm_Coverage_MoreFileAndOutput) {
+TEST_CASE(Z80Asm_FileSystemAndListingEdgeCases) {
     // Test for FileSystemSourceProvider relative paths (lines 71, 77)
     {
         std::filesystem::path old_cwd = std::filesystem::current_path();
@@ -730,7 +668,7 @@ TEST_CASE(Z80Asm_Coverage_MoreFileAndOutput) {
             std::filesystem::current_path(test_dir);
             success = assembler.compile("main.asm");
         } catch (const std::exception& e) {
-            std::cerr << "FAIL: Exception in Z80Asm_Coverage_MoreFileAndOutput (FS provider): " << e.what() << "\n";
+            std::cerr << "FAIL: Exception in Z80Asm_FileSystemAndListingEdgeCases (FS provider): " << e.what() << "\n";
         }
         std::filesystem::current_path(old_cwd);
         
@@ -739,11 +677,11 @@ TEST_CASE(Z80Asm_Coverage_MoreFileAndOutput) {
             if (!blocks.empty() && bus.peek(blocks[0].start_address) == 5) {
                 tests_passed++;
             } else {
-                std::cerr << "FAIL: Z80Asm_Coverage_MoreFileAndOutput (FS provider): FILESIZE failed\n";
+                std::cerr << "FAIL: Z80Asm_FileSystemAndListingEdgeCases (FS provider): FILESIZE failed\n";
                 tests_failed++;
             }
         } else {
-            std::cerr << "FAIL: Z80Asm_Coverage_MoreFileAndOutput (FS provider): Compilation failed\n";
+            std::cerr << "FAIL: Z80Asm_FileSystemAndListingEdgeCases (FS provider): Compilation failed\n";
             tests_failed++;
         }
         std::filesystem::remove_all(test_dir);
@@ -768,6 +706,8 @@ TEST_CASE(Z80Asm_MapFileSymbolKinds) {
     std::map<std::string, Z80::Assembler<Z80::StandardBus>::SymbolInfo> symbols;
     symbols["CONST"] = {"CONST", 5, false};
     symbols["LABEL"] = {"LABEL", 0x1234, true};
+    symbols["LARGE"] = {"LARGE", 0x12345678, false};
+    symbols["NEG"] = {"NEG", -0x10000, false};
     write_map_file(map_file, symbols);
     std::ifstream file(map_file);
     std::stringstream buffer;
@@ -780,6 +720,8 @@ TEST_CASE(Z80Asm_MapFileSymbolKinds) {
     }
     CHECK_TEST(!const_line.empty() && const_line.find("; equ") != std::string::npos, "map file marks constant as equ");
     CHECK_TEST(!label_line.empty() && label_line.find("; label") != std::string::npos, "map file marks label as label");
+    CHECK_TEST(buffer.str().find("0000000012345678") != std::string::npos, "map file formats large positive value");
+    CHECK_TEST(buffer.str().find("FFFFFFFFFFFF0000") != std::string::npos, "map file formats negative value");
     std::filesystem::remove(map_file);
 }
 

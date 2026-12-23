@@ -760,6 +760,12 @@ TEST_CASE(EscapeSequences) {
         ENDM
         MY_MACRO "A,B", "C\"D"
     )", {'A', ',', 'B', 'C', '"', 'D'});
+
+    ASSERT_CODE("DB \"\\a\"", {0x07});
+    ASSERT_CODE("DB \"\\b\"", {0x08});
+    ASSERT_CODE("DB \"\\f\"", {0x0C});
+    ASSERT_CODE("DB \"\\v\"", {0x0B});
+    ASSERT_CODE("DB \"\\?\"", {'\\', '?'});
 }
 
 TEST_CASE(EscapeSequencesHex) {
@@ -1225,9 +1231,44 @@ TEST_CASE(DirectiveErrorHandling) {
     
     // PROC / ENDP
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("ENDP", "Mismatched ENDP.");
+
+    // INCLUDE
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCLUDE \"no_quote.asm", "Malformed INCLUDE directive: filename must be quoted.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCLUDE", "INCLUDE directive requires exactly one argument.");
+    
+    // OPTIMIZE
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("OPTIMIZE POP", "OPTIMIZE POP without matching PUSH"); // Empty stack
+    
+    // OPTION
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("OPTION POP", "OPTION POP without matching PUSH"); // Empty stack
+    
+    // REPT
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("REPT -1", "REPT count cannot be negative.");
+    
+    // WHILE infinite loop
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    config.compilation.max_while_iterations = 5;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("WHILE 1\nENDW", config, "WHILE loop exceeded max iterations (5). Possible infinite loop.");
+    
+    // MACRO
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("123INVALID MACRO\nENDM", "Invalid macro name: '123INVALID'");
+    
+    // Data directives
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DW invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DC 123", "Unsupported operand for DC: 123");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DQ invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DZ invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DG 123", "DG directive requires a string literal operand.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DH 123", "DH arguments must be string literals. Found: '123'");
+    
+    // DS
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS 10, invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS 1, 2, 3", "DS requires 1 or 2 operands.");
 }
 
-TEST_CASE(DirectivesCoverage) {
+TEST_CASE(ControlDirectivesAndDiagnostics) {
     // IFEXIST
     MockFileProvider file_provider;
     file_provider.add_source("existing.asm", "");
@@ -1326,77 +1367,6 @@ TEST_CASE(DirectivesCoverage) {
     )", "EXITM directive expects no parameters.");
 }
 
-TEST_CASE(AssemblerCoverage_Strings) {
-    // Escape sequences
-    ASSERT_CODE("DB \"\\a\"", {0x07});
-    ASSERT_CODE("DB \"\\b\"", {0x08});
-    ASSERT_CODE("DB \"\\f\"", {0x0C});
-    ASSERT_CODE("DB \"\\v\"", {0x0B});
-    ASSERT_CODE("DB \"\\?\"", {'\\', '?'}); // Default case
-    
-    // Number suffixes
-    ASSERT_CODE("LD A, 10h", {0x3E, 0x10});
-    ASSERT_CODE("LD A, 10H", {0x3E, 0x10});
-    ASSERT_CODE("LD A, 1010b", {0x3E, 0x0A});
-    ASSERT_CODE("LD A, 1010B", {0x3E, 0x0A});
-}
-
-TEST_CASE(AssemblerCoverage_NumberOptions) {
-    Z80::Assembler<Z80::StandardBus>::Config config;
-    
-    config.numbers.allow_hex_prefix_0x = false;
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 0x10", config, "Invalid expression or unknown operand: '0x10'");
-    
-    config.numbers.allow_hex_prefix_dollar = false;
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, $10", config, "Invalid expression or unknown operand: '$10'");
-    
-    config.numbers.allow_hex_suffix_h = false;
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 10h", config, "Invalid expression or unknown operand: '10h'");
-    
-    config.numbers.allow_bin_prefix_percent = false;
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, %10", config, "Invalid expression syntax for binary operator.");
-    
-    config.numbers.allow_bin_suffix_b = false;
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 10b", config, "Invalid expression or unknown operand: '10b'");
-}
-
-TEST_CASE(AssemblerCoverage_DirectivesErrors) {
-    // INCLUDE
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCLUDE \"no_quote.asm", "Malformed INCLUDE directive: filename must be quoted.");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCLUDE", "INCLUDE directive requires exactly one argument.");
-    
-    // OPTIMIZE
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("OPTIMIZE POP", "OPTIMIZE POP without matching PUSH"); // Empty stack
-    
-    // OPTION
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("OPTION POP", "OPTION POP without matching PUSH"); // Empty stack
-    
-    // REPT
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("REPT -1", "REPT count cannot be negative.");
-    
-    // WHILE infinite loop
-    Z80::Assembler<Z80::StandardBus>::Config config;
-    config.compilation.max_while_iterations = 5;
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("WHILE 1\nENDW", config, "WHILE loop exceeded max iterations (5). Possible infinite loop.");
-    
-    // MACRO
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("123INVALID MACRO\nENDM", "Invalid macro name: '123INVALID'");
-    
-    // Data directives
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB invalid", "Invalid expression or unknown operand: 'invalid'");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DW invalid", "Invalid expression or unknown operand: 'invalid'");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DC 123", "Unsupported operand for DC: 123");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DQ invalid", "Invalid expression or unknown operand: 'invalid'");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DZ invalid", "Invalid expression or unknown operand: 'invalid'");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DG 123", "DG directive requires a string literal operand.");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DH 123", "DH arguments must be string literals. Found: '123'");
-    
-    // DS
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS invalid", "Invalid expression or unknown operand: 'invalid'");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS 10, invalid", "Invalid expression or unknown operand: 'invalid'");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS 1, 2, 3", "DS requires 1 or 2 operands.");
-}
-
 TEST_CASE(CompileWithOptionsStruct) {
     Z80::StandardBus bus;
     MockFileProvider file_provider;
@@ -1436,7 +1406,7 @@ TEST_CASE(DwOutOfRange) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("DW 70000", "Unsupported operand for DW: 70000");
 }
 
-TEST_CASE(D24OutOfRange) {
+TEST_CASE(D24TruncatesToThreeBytes) {
     ASSERT_CODE("D24 0x1000000", {0x00, 0x00, 0x00});
 }
 

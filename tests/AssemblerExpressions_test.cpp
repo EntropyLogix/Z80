@@ -101,6 +101,29 @@ TEST_CASE(AlternativeNumberPrefixes) {
     // Verify % as modulo operator still works (regression test)
     // Note: % followed by space or non-binary digit is treated as operator
     ASSERT_CODE("LD A, 10 % 3", {0x3E, 0x01});
+
+    ASSERT_CODE("LD A, 10h", {0x3E, 0x10});
+    ASSERT_CODE("LD A, 10H", {0x3E, 0x10});
+    ASSERT_CODE("LD A, 1010b", {0x3E, 0x0A});
+    ASSERT_CODE("LD A, 1010B", {0x3E, 0x0A});
+
+
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    
+    config.numbers.allow_hex_prefix_0x = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 0x10", config, "Invalid expression or unknown operand: '0x10'");
+    
+    config.numbers.allow_hex_prefix_dollar = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, $10", config, "Invalid expression or unknown operand: '$10'");
+    
+    config.numbers.allow_hex_suffix_h = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 10h", config, "Invalid expression or unknown operand: '10h'");
+    
+    config.numbers.allow_bin_prefix_percent = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, %10", config, "Invalid expression syntax for binary operator.");
+    
+    config.numbers.allow_bin_suffix_b = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 10b", config, "Invalid expression or unknown operand: '10b'");
 }
 
 TEST_CASE(ComprehensiveExpressionEvaluation) {
@@ -178,6 +201,62 @@ TEST_CASE(ComprehensiveExpressionEvaluation) {
     ASSERT_CODE("VAL EQU (1 && 1)\nLD A, VAL", {0x3E, 1});
     ASSERT_CODE("VAL EQU (1 || 0)\nLD A, VAL", {0x3E, 1});
     ASSERT_CODE("VAL EQU (5 > 2) && (10 < 20)\nLD A, VAL", {0x3E, 1});
+
+    // DEFINED operator
+    ASSERT_CODE("DEF_SYM EQU 1\nDB DEFINED \"DEF_SYM\", DEFINED \"UNDEF_SYM\"", {1, 0});
+    
+    // ISNUMBER
+    ASSERT_CODE("DB ISNUMBER(123), ISNUMBER(\"123\"), ISNUMBER(\"abc\")", {1, 1, 0});
+    
+    // VAL error handling
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\"abc\")", "VAL argument is not a valid number: \"abc\"");
+    
+    // ASC
+    ASSERT_CODE("DB ASC(\"A\"), ASC(\"Hello\")", {65, 72});
+    
+    // CHARS
+    ASSERT_CODE("DD CHARS(\"AB\")", {0x41, 0x42, 0x00, 0x00}); // Little endian 0x41, 0x42 -> 0x4241
+    
+    // INT
+    ASSERT_CODE("DB INT(3.14), INT(-3.9)", {3, (uint8_t)-3});
+    
+    // STRLEN
+    ASSERT_CODE("DB STRLEN(\"Hello\")", {5});
+    
+    // STRIN
+    ASSERT_CODE("DB STRIN(\"Hello\", \"el\"), STRIN(\"Hello\", \"z\")", {2, 0});
+    
+    // REPLACE
+    // "Hello" -> replace "l" with "L" -> "HeLLo"
+    ASSERT_CODE("DM REPLACE(\"Hello\", \"l\", \"L\")", {'H', 'e', 'L', 'L', 'o'});
+    
+    // LCASE / UCASE
+    ASSERT_CODE("DM LCASE(\"AbC\")", {'a', 'b', 'c'});
+    ASSERT_CODE("DM UCASE(\"AbC\")", {'A', 'B', 'C'});
+    
+    // MEM
+    // We need to pre-populate memory for this test.
+    Z80::StandardBus bus;
+    bus.poke(0x100, 0x55);
+    MockFileProvider file_provider;
+    TestAssembler assembler(&bus, &file_provider);
+    ASSERT_CODE_WITH_ASSEMBLER(bus, assembler, file_provider, "DB MEM(0x100)", {0x55});
+    
+    // FILESIZE
+    // MockFileProvider implements file_size.
+    file_provider.add_source("data.bin", "123");
+    ASSERT_CODE_WITH_ASSEMBLER(bus, assembler, file_provider, "DB FILESIZE(\"data.bin\")", {3});
+    
+    // Math functions
+    ASSERT_CODE("DB ROUND(ASINH(0))", {0});
+    ASSERT_CODE("DB ROUND(ACOSH(1))", {0});
+    ASSERT_CODE("DB ROUND(ATANH(0))", {0});
+    ASSERT_CODE("DB ROUND(HYPOT(3, 4))", {5});
+    ASSERT_CODE("DB ROUND(FMOD(5.5, 2.0) * 10)", {15}); // 1.5 * 10 = 15
+    
+    // Ternary operator
+    ASSERT_CODE("DB 1 ? 10 : 20", {10});
+    ASSERT_CODE("DB 0 ? 10 : 20", {20});
 }
 
 TEST_CASE(LogicalNOTOperator) {
@@ -286,6 +365,9 @@ TEST_CASE(ExpressionOperators) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 10 % 0", "Division by zero.");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, (10 + 2", "Mismatched parentheses or braces in expression."); // Missing closing parenthesis
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 10 + * 2", "Invalid expression syntax for binary operator."); // Invalid syntax
+
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB {", "Invalid expression syntax.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB }", "Mismatched braces {} in expression.");
 }
 
 TEST_CASE(MathFunctionsInExpressions) {
@@ -817,6 +899,9 @@ TEST_CASE(RelationalAndEqualityOperators) {
     ASSERT_CODE("DB \"A\" > 64", {1});
     ASSERT_CODE("DB 64 < \"A\"", {1});
     
+
+    ASSERT_CODE("DB 65 == \"AB\"", {0});
+    ASSERT_CODE("DB 65 != \"AB\"", {1});
 }
 
 TEST_CASE(SingleCharStringInstructions) {
@@ -909,82 +994,6 @@ TEST_CASE(MinMax64Bit) {
         0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // 0x100000000
         0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00  // 0x200000000
     });
-}
-
-TEST_CASE(ExpressionFunctionsCoverage) {
-    // DEFINED operator
-    ASSERT_CODE("DEF_SYM EQU 1\nDB DEFINED \"DEF_SYM\", DEFINED \"UNDEF_SYM\"", {1, 0});
-    
-    // ISNUMBER
-    ASSERT_CODE("DB ISNUMBER(123), ISNUMBER(\"123\"), ISNUMBER(\"abc\")", {1, 1, 0});
-    
-    // VAL error handling
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\"abc\")", "VAL argument is not a valid number: \"abc\"");
-    
-    // ASC
-    ASSERT_CODE("DB ASC(\"A\"), ASC(\"Hello\")", {65, 72});
-    
-    // CHARS
-    ASSERT_CODE("DD CHARS(\"AB\")", {0x41, 0x42, 0x00, 0x00}); // Little endian 0x41, 0x42 -> 0x4241
-    
-    // INT
-    ASSERT_CODE("DB INT(3.14), INT(-3.9)", {3, (uint8_t)-3});
-    
-    // STRLEN
-    ASSERT_CODE("DB STRLEN(\"Hello\")", {5});
-    
-    // STRIN
-    ASSERT_CODE("DB STRIN(\"Hello\", \"el\"), STRIN(\"Hello\", \"z\")", {2, 0});
-    
-    // REPLACE
-    // "Hello" -> replace "l" with "L" -> "HeLLo"
-    ASSERT_CODE("DM REPLACE(\"Hello\", \"l\", \"L\")", {'H', 'e', 'L', 'L', 'o'});
-    
-    // LCASE / UCASE
-    ASSERT_CODE("DM LCASE(\"AbC\")", {'a', 'b', 'c'});
-    ASSERT_CODE("DM UCASE(\"AbC\")", {'A', 'B', 'C'});
-    
-    // MEM
-    // We need to pre-populate memory for this test.
-    Z80::StandardBus bus;
-    bus.poke(0x100, 0x55);
-    MockFileProvider file_provider;
-    TestAssembler assembler(&bus, &file_provider);
-    ASSERT_CODE_WITH_ASSEMBLER(bus, assembler, file_provider, "DB MEM(0x100)", {0x55});
-    
-    // FILESIZE
-    // MockFileProvider implements file_size.
-    file_provider.add_source("data.bin", "123");
-    ASSERT_CODE_WITH_ASSEMBLER(bus, assembler, file_provider, "DB FILESIZE(\"data.bin\")", {3});
-    
-    // Math functions
-    ASSERT_CODE("DB ROUND(ASINH(0))", {0});
-    ASSERT_CODE("DB ROUND(ACOSH(1))", {0});
-    ASSERT_CODE("DB ROUND(ATANH(0))", {0});
-    ASSERT_CODE("DB ROUND(HYPOT(3, 4))", {5});
-    ASSERT_CODE("DB ROUND(FMOD(5.5, 2.0) * 10)", {15}); // 1.5 * 10 = 15
-    
-    // Ternary operator
-    ASSERT_CODE("DB 1 ? 10 : 20", {10});
-    ASSERT_CODE("DB 0 ? 10 : 20", {20});
-}
-
-TEST_CASE(TryGetValCoverage) {
-    // try_get_val is a lambda inside op_eq/op_ne used to handle mixed types safely.
-    // It returns nullopt if the value is not IMMEDIATE or single-char STRING.
-    // We can trigger this by comparing a number with a multi-char string.
-    
-    // "AB" is a string > 1 char, so try_get_val returns nullopt.
-    // op_eq should return false (0).
-    ASSERT_CODE("DB 65 == \"AB\"", {0});
-    
-    // op_ne should return true (1).
-    ASSERT_CODE("DB 65 != \"AB\"", {1});
-}
-
-TEST_CASE(AssemblerCoverage_Expressions) {
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB {", "Invalid expression syntax.");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB }", "Mismatched braces {} in expression.");
 }
 
 TEST_CASE(FloatModulo) {

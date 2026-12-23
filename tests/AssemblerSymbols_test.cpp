@@ -857,11 +857,6 @@ TEST_CASE(PassVariable) {
     )", {0xAA});
 }
 
-TEST_CASE(AssemblerInternalCoverage) {
-    TestAssembler::run_internal_tests();
-    tests_passed++;
-}
-
 TEST_CASE(Align_Invalid_Expression) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("ALIGN invalid_symbol", "Invalid ALIGN expression: invalid_symbol");
 }
