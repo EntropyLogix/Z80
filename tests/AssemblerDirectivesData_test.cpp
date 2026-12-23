@@ -1448,3 +1448,27 @@ TEST_CASE(DsInvalidArgs) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS \"abc\"", "DS size must be a number.");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS 10, \"abc\"", "DS fill value must be a number.");
 }
+TEST_CASE(AdditionalDirectiveOptions) {
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    config.directives.allow_macros = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("MACRO", config, "Invalid instruction or operands for mnemonic: MACRO");
+    config = Z80::Assembler<Z80::StandardBus>::Config();
+    config.directives.allow_proc = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("MyProc PROC\nNOP\nENDP", config, "Unknown mnemonic: MYPROC");
+    config = Z80::Assembler<Z80::StandardBus>::Config();
+    config.directives.allow_while = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("WHILE 0\nENDW", config, "Invalid instruction or operands for mnemonic: WHILE");
+    config = Z80::Assembler<Z80::StandardBus>::Config();
+    config.directives.allow_optimize = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("OPTIMIZE SIZE", config, "Invalid instruction or operands for mnemonic: OPTIMIZE");
+    config = Z80::Assembler<Z80::StandardBus>::Config();
+    config.directives.constants.allow_define = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("DEFINE K 1", config, "Invalid instruction or operands for mnemonic: DEFINE");
+    config = Z80::Assembler<Z80::StandardBus>::Config();
+    config.directives.constants.allow_undefine = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("UNDEFINE K", config, "Invalid instruction or operands for mnemonic: UNDEFINE");
+    config = Z80::Assembler<Z80::StandardBus>::Config();
+    config.directives.constants.assignments_as_set = false;
+    ASSERT_CODE_WITH_OPTS("V = 1\nLD A, V", {0x3E, 0x01}, config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("V = 1\nV SET 2", config, "Cannot redefine constant symbol: V");
+}

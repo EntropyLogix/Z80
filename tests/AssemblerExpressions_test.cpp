@@ -1006,3 +1006,14 @@ TEST_CASE(ExpressionsDisabled) {
 TEST_CASE(StringAsNumberExpected) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, \"AB\"", "Invalid instruction or operands for mnemonic: LD");
 }
+TEST_CASE(DivisionByZeroErrorLocation) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 10 / 0", "main.asm:1: error: Division by zero.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 10 MOD 0", "main.asm:1: error: Division by zero.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 10 % 0", "main.asm:1: error: Division by zero.");
+}
+
+TEST_CASE(NumberPrefixWithExpressionsDisabled) {
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    config.expressions.enabled = false;
+    ASSERT_CODE_WITH_OPTS("LD A, 0X10", {0x3E, 0x10}, config);
+}

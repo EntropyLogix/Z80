@@ -1266,3 +1266,25 @@ TEST_CASE(ReptInvalidExpr) {
 TEST_CASE(WhileInvalidExpr) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("WHILE 1+", "Invalid expression syntax for binary operator.");
 }
+TEST_CASE(MacroEndmAliasMend) {
+    ASSERT_CODE("M MACRO\nNOP\nMEND\nM", {0x00});
+}
+
+TEST_CASE(IfidnOptionalAngleBrackets) {
+    ASSERT_CODE("IFIDN <A>, A\nDB 1\nELSE\nDB 2\nENDIF", {0x01});
+    ASSERT_CODE("IFIDN A, <A>\nDB 1\nELSE\nDB 2\nENDIF", {0x01});
+}
+
+TEST_CASE(WhileIterationLimitBoundary) {
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    config.compilation.max_while_iterations = 5;
+    ASSERT_CODE_WITH_OPTS("CNT SET 0\nWHILE CNT < 4\nCNT SET CNT + 1\nDB CNT\nENDW", {0x01, 0x02, 0x03, 0x04}, config);
+}
+
+TEST_CASE(MacroErrorIncludesContext) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("M MACRO\nDB invalid\nENDM\nM", "(in macro 'M')");
+}
+
+TEST_CASE(ReptErrorIncludesContext) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("REPT 2\nDB invalid\nENDR", "(in REPT block, iteration 1)");
+}

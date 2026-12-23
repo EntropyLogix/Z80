@@ -763,3 +763,50 @@ TEST_CASE(Z80Asm_Coverage_MoreFileAndOutput) {
         std::filesystem::remove(lst_filename);
     }
 }
+TEST_CASE(Z80Asm_MapFileSymbolKinds) {
+    std::string map_file = "test_symbol_kinds.map";
+    std::map<std::string, Z80::Assembler<Z80::StandardBus>::SymbolInfo> symbols;
+    symbols["CONST"] = {"CONST", 5, false};
+    symbols["LABEL"] = {"LABEL", 0x1234, true};
+    write_map_file(map_file, symbols);
+    std::ifstream file(map_file);
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    std::istringstream lines(buffer.str());
+    std::string line, const_line, label_line;
+    while (std::getline(lines, line)) {
+        if (line.find("CONST") != std::string::npos) const_line = line;
+        if (line.find("LABEL") != std::string::npos) label_line = line;
+    }
+    CHECK_TEST(!const_line.empty() && const_line.find("; equ") != std::string::npos, "map file marks constant as equ");
+    CHECK_TEST(!label_line.empty() && label_line.find("; label") != std::string::npos, "map file marks label as label");
+    std::filesystem::remove(map_file);
+}
+
+TEST_CASE(Z80Asm_WriteLstFile_WrapsAtEightBytes) {
+    std::string lst_file = "test_wrap_eight.lst";
+    std::vector<Z80::Assembler<Z80::StandardBus>::ListingLine> listing;
+    Z80::Assembler<Z80::StandardBus>::ListingLine line;
+    line.source_line.line_number = 1;
+    line.source_line.content = "DB 1,2,3,4,5,6,7,8,9,10";
+    line.address = 0x0000;
+    for (int i = 1; i <= 10; ++i) line.bytes.push_back(static_cast<uint8_t>(i));
+    listing.push_back(line);
+    write_lst_file(lst_file, listing);
+    std::ifstream file(lst_file);
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    std::istringstream lines(buffer.str());
+    std::string current, first_chunk, continuation;
+    while (std::getline(lines, current)) {
+        if (current.find("01 02 03 04 05 06 07 08") != std::string::npos && first_chunk.empty())
+            first_chunk = current;
+        else if (current.find("09 0A") != std::string::npos)
+            continuation = current;
+    }
+    CHECK_TEST(!first_chunk.empty(), "listing first line has eight bytes");
+    CHECK_TEST(!continuation.empty(), "listing continuation line has remaining bytes");
+    CHECK_TEST(first_chunk.find("09 0A") == std::string::npos, "listing first line stops after eight bytes");
+    CHECK_TEST(continuation.find("DB 1,2,3,4,5,6,7,8,9,10") == std::string::npos, "listing continuation line omits source text");
+    std::filesystem::remove(lst_file);
+}

@@ -1202,3 +1202,88 @@ TEST_CASE(AssemblerOrder_DefineKeysInRepeatAndMacro) {
     CHECK_TEST(macro.success, "macro with UNDEFINE and re-DEFINE compiles");
     CHECK_TEST(macro.bytes == std::vector<uint8_t>{0, 9}, "macro observes missing key after UNDEFINE and new value after re-DEFINE");
 }
+TEST_CASE(PassVariableInSymbolsPhase) {
+    Z80::StandardBus bus;
+    MockFileProvider file_provider;
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    TestAssembler assembler(&bus, &file_provider, config);
+    std::vector<std::pair<int, int64_t>> observed;
+    assembler.public_add_custom_directive("PASSTRACE", [&](TestAssembler::IPhasePolicy& policy, const std::vector<TestAssembler::Strings::Tokens::Token>&) {
+        TestAssembler::Expressions expressions(policy);
+        int64_t value = 0;
+        if (!expressions.evaluate("$PASS", value))
+            throw std::runtime_error("Cannot evaluate $PASS");
+        observed.push_back({policy.context().phase_index, value});
+    });
+    file_provider.add_source("main.asm", "SYMLABEL:\nPASSTRACE\nNOP");
+    bool success = true;
+    try {
+        assembler.compile("main.asm", 0x0000);
+    } catch (const std::exception&) {
+        success = false;
+    }
+    CHECK_TEST(success, "PASS trace program compiles");
+    CHECK_TEST(observed == std::vector<std::pair<int, int64_t>>{{1, 1}, {1, 2}, {1, 3}, {2, 1}}, "$PASS grows through symbols passes");
+}
+
+TEST_CASE(LabelOptions) {
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    config.labels.enabled = false;
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("START: NOP", config, "Unknown mnemonic: START:");
+    config = Z80::Assembler<Z80::StandardBus>::Config();
+    config.labels.allow_colon = false;
+    ASSERT_CODE_WITH_OPTS("START NOP\nJP START", {0x00, 0xC3, 0x00, 0x00}, config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("START: NOP", config, "Invalid label name: 'START:'");
+    config = Z80::Assembler<Z80::StandardBus>::Config();
+    config.labels.allow_no_colon = false;
+    ASSERT_CODE_WITH_OPTS("START: NOP\nJP START", {0x00, 0xC3, 0x00, 0x00}, config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("START NOP", config, "Unknown mnemonic: START");
+}
+
+TEST_CASE(LocalInvalidNameRejectsDot) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("Outer PROC\nLOCAL a.b\nENDP", "Invalid symbol name in LOCAL directive: 'a.b'");
+}
+
+TEST_CASE(ProcLocalNameQualification) {
+    auto program = compile_order_program("Outer PROC\nLOCAL Inner\nInner PROC\nLOCAL Y\nY: NOP\nENDP\nENDP\nDW Outer.Inner.Y");
+    CHECK_TEST(program.success, "nested LOCAL procedure compiles");
+    CHECK_TEST(has_order_symbol(program, "Outer.Inner.Y", 0, true), "nested LOCAL label keeps qualified full name");
+    CHECK_TEST(program.bytes == std::vector<uint8_t>{0x00, 0x00, 0x00}, "qualified label emits address");
+}
+
+TEST_CASE(ProcLocalScopeResolution) {
+    ASSERT_CODE(R"(
+        Outer PROC
+        LOCAL X
+        X EQU 1
+        DB LOW(X)
+        Inner PROC
+        LOCAL X
+        X EQU 2
+        DB LOW(X)
+        ENDP
+        DB LOW(X)
+        ENDP
+    )", {0x01, 0x02, 0x01});
+}
+
+TEST_CASE(AlignFromAlignedAddress) {
+    ASSERT_CODE("ORG 0x100\nALIGN 4\nDB 1", {0x01});
+    ASSERT_CODE("ORG 0x100\nDB 1\nALIGN 4\nDB 2", {0x01, 0x00, 0x00, 0x00, 0x02});
+    ASSERT_CODE("ORG 0x101\nALIGN 8\nDB 2", {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02});
+}
+
+TEST_CASE(PhaseWithMacroLabel) {
+    ASSERT_CODE(R"(
+        LBL_MACRO MACRO
+        LOCAL target
+        target:
+            NOP
+            JP target
+        ENDM
+        ORG 0x100
+        PHASE 0x8000
+        LBL_MACRO
+        DEPHASE
+    )", {0x00, 0xC3, 0x00, 0x80});
+}
