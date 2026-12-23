@@ -1085,12 +1085,21 @@ protected:
                 size_t initial_control_stack_depth;
                 const SourceLine* invocation_location;
             };
+            struct Definition {
+                Macro macro;
+                std::string file_path;
+                size_t line_number;
+            };
             std::vector<ExpansionState> stack;
-            std::map<std::string, Macro> definitions;
+            std::map<std::string, std::vector<Definition>> definitions;
+            std::map<std::string, Macro> active_definitions;
+            std::map<std::string, size_t> inactive_definition_reaches;
+            std::set<std::string> forward_unique_macros;
             int unique_id_counter = 0;
             bool in_expansion = false;
             bool is_exiting = false;
             bool in_definition = false;
+            bool in_active_definition = false;
         } macros;
         struct Source {
             enum class ControlType {
@@ -1219,6 +1228,8 @@ protected:
             bool in_macro_def = false;
             bool in_block_comment = false;
             std::string current_macro_name;
+            std::string current_macro_file;
+            size_t current_macro_line = 0;
             typename Context::Macros::Macro current_macro;
             while (std::getline(source_stream, line)) {
                 std::string original_line = line;
@@ -1250,7 +1261,7 @@ protected:
                         if (tokens.count() > endm_idx + 1)
                              m_context.assembler.report_error("Unexpected text following ENDM directive.");
                         in_macro_def = false;
-                        m_context.macros.definitions[current_macro_name] = current_macro;
+                        m_context.macros.definitions[current_macro_name].push_back({current_macro, current_macro_file, current_macro_line});
                     } else {
                         if (tokens.count() > 1 && tokens[0].upper() == "LOCAL") {
                             if (tokens.count() > 2)
@@ -1270,6 +1281,8 @@ protected:
                     if (!m_context.assembler.m_config.directives.allow_macros)
                         continue;
                     current_macro_name = tokens[0].original();
+                    current_macro_file = identifier;
+                    current_macro_line = line_number;
                     if (!m_context.assembler.m_keywords.is_valid_label_name(current_macro_name))
                         m_context.assembler.report_error("Invalid macro name: '" + current_macro_name + "'");
                     in_macro_def = true;
@@ -2700,6 +2713,10 @@ protected:
             m_context.address.current_physical = m_context.address.start;
             m_context.macros.unique_id_counter = 0;
             m_context.macros.in_definition = false;
+            m_context.macros.in_active_definition = false;
+            m_context.macros.active_definitions.clear();
+            m_context.macros.inactive_definition_reaches.clear();
+            m_context.macros.forward_unique_macros.clear();
             m_context.source.conditional_stack.clear();
             m_context.source.control_stack.clear();
             m_context.defines.map.clear();
@@ -3227,7 +3244,12 @@ protected:
             const auto& compilation = m_context.assembler.m_config.compilation;
             if (compilation.max_macro_depth <= 0 || m_context.macros.stack.size() >= static_cast<size_t>(compilation.max_macro_depth))
                 m_context.assembler.report_error("Macro nesting depth limit (" + std::to_string(compilation.max_macro_depth) + ") exceeded while calling macro '" + name + "'.");
-            typename Context::Macros::Macro macro = m_context.macros.definitions.at(name);
+            typename Context::Macros::Macro macro;
+            auto active_it = m_context.macros.active_definitions.find(name);
+            if (active_it != m_context.macros.active_definitions.end())
+                macro = active_it->second;
+            else
+                macro = m_context.macros.definitions.at(name).front().macro;
             if (!macro.local_labels.empty()) {
                 std::string unique_id_str = std::to_string(m_context.macros.unique_id_counter++);
                 for (auto& line : macro.body) {
@@ -5543,17 +5565,47 @@ protected:
         bool is_in_repeat_block() const { return !m_policy.context().repeat.stack.empty(); }
         bool is_in_while_block() const { return !m_policy.context().while_loop.stack.empty(); }
     private:
+        typename Context::Macros::Definition* current_macro_definition(const std::string& name) {
+            const SourceLine* loc = m_policy.context().source.source_location;
+            if (!loc)
+                return nullptr;
+            auto it = m_policy.context().macros.definitions.find(name);
+            if (it == m_policy.context().macros.definitions.end())
+                return nullptr;
+            for (auto& definition : it->second) {
+                if (definition.file_path == loc->file_path && definition.line_number == loc->line_number)
+                    return &definition;
+            }
+            return nullptr;
+        }
+        void register_macro_definition(const std::string& name, bool active) {
+            auto& macros = m_policy.context().macros;
+            if (!active) {
+                macros.inactive_definition_reaches[name]++;
+                if (macros.forward_unique_macros.count(name))
+                    m_policy.context().assembler.report_error("Macro '" + name + "' is defined only in an inactive conditional branch.");
+                return;
+            }
+            macros.forward_unique_macros.erase(name);
+            auto* definition = current_macro_definition(name);
+            if (definition)
+                macros.active_definitions[name] = definition->macro;
+            else
+                macros.active_definitions[name] = macros.definitions.at(name).front().macro;
+        }
         bool process_macro_definition_structure() {
              if (m_policy.context().macros.in_definition) {
                  auto is_macro_end = [](const std::string& s) { return s == "ENDM" || s == "MEND"; };
                  if (m_tokens.count() > 0) {
-                     if (m_tokens[0].upper() == "INCLUDE")
+                     if (m_policy.context().macros.in_active_definition && m_tokens[0].upper() == "INCLUDE")
                          m_policy.context().assembler.report_error("INCLUDE directive is not allowed inside a macro body.");
                      if (is_macro_end(m_tokens[0].upper())) {
                          m_policy.context().macros.in_definition = false;
+                         m_policy.context().macros.in_active_definition = false;
                          return true; 
                      } else if (m_tokens.count() > 1 && is_macro_end(m_tokens[1].upper())) {
                          m_policy.context().macros.in_definition = false;
+                         m_policy.context().macros.in_active_definition = false;
                          return true;
                      }
                  }
@@ -5561,9 +5613,10 @@ protected:
              }
              if (m_tokens.count() >= 2 && m_tokens[1].upper() == "MACRO") {
                  if (m_policy.context().assembler.m_config.directives.allow_macros) {
-                     if (!is_in_active_block())
-                         m_policy.context().assembler.report_error("Macro definition in an inactive conditional branch is not allowed.");
+                     bool active = is_in_active_block();
+                     register_macro_definition(m_tokens[0].original(), active);
                      m_policy.context().macros.in_definition = true;
+                     m_policy.context().macros.in_active_definition = active;
                      return true;
                  }
              }
@@ -5692,20 +5745,31 @@ protected:
         bool process_macro() {
             if (!m_policy.context().assembler.m_config.directives.enabled || !m_policy.context().assembler.m_config.directives.allow_macros)
                 return false;
+            auto& macros = m_policy.context().macros;
             const auto& potential_macro_name = m_tokens[0].original();
-            if (m_policy.context().macros.definitions.count(potential_macro_name)) {
-                std::vector<std::string> params;
-                if (m_tokens.count() > 1) {
-                    m_tokens.merge(1, m_tokens.count() - 1);
-                    auto arg_tokens = m_tokens[1].to_arguments();
-                    params.reserve(arg_tokens.size());
-                    for (const auto& token : arg_tokens)
-                        params.push_back(token.original());
-                }
-                m_policy.on_macro(potential_macro_name, params);
-                return true;
+            auto definitions_it = macros.definitions.find(potential_macro_name);
+            if (definitions_it == macros.definitions.end() || definitions_it->second.empty())
+                return false;
+            if (macros.active_definitions.count(potential_macro_name) == 0) {
+                const auto& definitions = definitions_it->second;
+                auto inactive_it = macros.inactive_definition_reaches.find(potential_macro_name);
+                size_t inactive_seen = inactive_it == macros.inactive_definition_reaches.end() ? 0 : inactive_it->second;
+                if (inactive_seen == definitions.size())
+                    m_policy.context().assembler.report_error("Macro '" + potential_macro_name + "' has no active definition.");
+                if (definitions.size() > 1)
+                    m_policy.context().assembler.report_error("Macro '" + potential_macro_name + "' called before its first active definition.");
+                macros.forward_unique_macros.insert(potential_macro_name);
             }
-            return false;            
+            std::vector<std::string> params;
+            if (m_tokens.count() > 1) {
+                m_tokens.merge(1, m_tokens.count() - 1);
+                auto arg_tokens = m_tokens[1].to_arguments();
+                params.reserve(arg_tokens.size());
+                for (const auto& token : arg_tokens)
+                    params.push_back(token.original());
+            }
+            m_policy.on_macro(potential_macro_name, params);
+            return true;
         }
         bool process_loops() {
             if (!m_policy.context().assembler.m_config.directives.enabled)

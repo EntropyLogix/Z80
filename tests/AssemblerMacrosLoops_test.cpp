@@ -1183,7 +1183,117 @@ TEST_CASE(MacroIncludeDirectiveError) {
 }
 
 TEST_CASE(MacroDefinitionRespectsConditionalBranch) {
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IF 0\nM MACRO\nDB 0x11\nENDM\nENDIF\nM\nDB 0x22", "Macro definition in an inactive conditional branch is not allowed.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IF 0\nM MACRO\nDB 0x11\nENDM\nENDIF\nM\nDB 0x22", "Macro 'M' has no active definition.");
     ASSERT_CODE("IF 1\nM MACRO\nDB 0x11\nENDM\nENDIF\nM\nDB 0x22", {0x11, 0x22});
     ASSERT_CODE("IF 0\nDB 0x11\nELSE\nM MACRO\nDB 0x22\nENDM\nENDIF\nM", {0x22});
+    ASSERT_CODE("IF 0\nM MACRO\nDB 0x11\nENDM\nENDIF\nDB 0x22", {0x22});
+    ASSERT_CODE("IF 0\nM MACRO\nINCLUDE \"part.asm\"\nENDM\nENDIF\nDB 0x22", {0x22});
+}
+
+TEST_CASE(MacroDefinitionsInConditionalBranches) {
+    auto early_debug = [](int value) {
+        return "DEBUG EQU " + std::to_string(value) + R"(
+    ORG 0x8000
+    IF DEBUG
+LOG MACRO
+    DB 0xAA
+    ENDM
+    ELSE
+LOG MACRO
+    DB 0xBB
+    ENDM
+    ENDIF
+    LOG)";
+    };
+    ASSERT_CODE(early_debug(1), {0xAA});
+    ASSERT_CODE(early_debug(0), {0xBB});
+
+    auto late_debug = [](int value) {
+        return std::string(R"(ORG 0x8000
+    IF DEBUG
+LOG MACRO
+    DB 0xAA
+    ENDM
+    ELSE
+LOG MACRO
+    DB 0xBB
+    ENDM
+    ENDIF
+    LOG
+DEBUG EQU )") + std::to_string(value);
+    };
+    ASSERT_CODE(late_debug(1), {0xAA});
+    ASSERT_CODE(late_debug(0), {0xBB});
+}
+
+TEST_CASE(MacroDefinitionsFollowSourceOrder) {
+    ASSERT_CODE(R"(M MACRO
+    DB 0x01
+    ENDM
+    M
+    M MACRO
+    DB 0x02
+    ENDM
+    M)", {0x01, 0x02});
+}
+
+TEST_CASE(MacroCallBeforeSingleDefinition) {
+    ASSERT_CODE(R"(M
+    M MACRO
+    DB 0x05
+    ENDM)", {0x05});
+    ASSERT_CODE(R"(M
+    IF 0
+    DB 0x11
+    ELSE
+    M MACRO
+    DB 0x07
+    ENDM
+    ENDIF)", {0x07});
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(M
+    IF 0
+    M MACRO
+    DB 0x11
+    ENDM
+    ENDIF)", "Macro 'M' is defined only in an inactive conditional branch.");
+}
+
+TEST_CASE(MacroCallErrorsForInactiveAndMultipleDefinitions) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(M
+    IF 1
+    M MACRO
+    DB 0x01
+    ENDM
+    ELSE
+    M MACRO
+    DB 0x02
+    ENDM
+    ENDIF)", "Macro 'M' called before its first active definition.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(IF 0
+    M MACRO
+    DB 0x01
+    ENDM
+    ENDIF
+    M
+    M MACRO
+    DB 0x02
+    ENDM)", "Macro 'M' called before its first active definition.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(IF 0
+    M MACRO
+    DB 0x01
+    ENDM
+    ENDIF
+    IF 0
+    M MACRO
+    DB 0x02
+    ENDM
+    ENDIF
+    M)", "Macro 'M' has no active definition.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(    IF 0
+M MACRO
+    DB 0x11
+ENDM
+    ENDIF
+    M
+    DB 0x22)", "Macro 'M' has no active definition.");
 }
