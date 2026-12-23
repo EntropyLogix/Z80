@@ -96,6 +96,8 @@ inline void write_map_file(const std::string& file_path, const std::map<std::str
              << "; " << (symbol.second.label ? "label" : "equ")
              << std::endl;
     }
+    if (!file)
+        throw std::runtime_error("Cannot write map file: " + file_path);
 }
 
 inline void write_bin_file(const std::string& file_path, const Z80::StandardBus& bus, const std::vector<Z80::Assembler<Z80::StandardBus>::BlockInfo>& blocks) {
@@ -117,7 +119,11 @@ inline void write_bin_file(const std::string& file_path, const Z80::StandardBus&
             image[block.start_address - min_addr + i] = bus.peek(block.start_address + i);
     }
     std::ofstream file(file_path, std::ios::binary);
+    if (!file)
+        throw std::runtime_error("Cannot open bin file for writing: " + file_path);
     file.write(reinterpret_cast<const char*>(image.data()), image.size());
+    if (!file)
+        throw std::runtime_error("Cannot write bin file: " + file_path);
 }
 
 inline std::string format_bytes_str(const std::vector<uint8_t>& bytes, bool hex) {
@@ -223,6 +229,8 @@ inline void write_lst_file(const std::string& file_path, const std::vector<Z80::
             current_addr += chunk_size;
         }
     }
+    if (!file)
+        throw std::runtime_error("Cannot write listing file: " + file_path);
 }
 
 inline int run_z80asm(int argc, char* argv[]) {
@@ -245,6 +253,7 @@ inline int run_z80asm(int argc, char* argv[]) {
     FileSystemSourceProvider source_provider;
     Z80::Assembler<Z80::StandardBus> assembler(&bus, &source_provider);
     std::vector<uint8_t> memory_map;
+    int exit_code = 0;
     try {
         std::cout << "Assembling source code from: " << input_file << std::endl;
         if (assembler.compile(input_file, 0x0000, nullptr, nullptr, &memory_map)) {
@@ -270,11 +279,15 @@ inline int run_z80asm(int argc, char* argv[]) {
             write_lst_file(output_lst_file, listing, &memory_map);
             std::cout << "Listing written to " << output_lst_file << std::endl;
             std::cout << "\n" << generate_memory_map_summary(memory_map);
+        } else {
+            std::cerr << "Assembly failed." << std::endl;
+            exit_code = 1;
         }
     } catch (const std::exception& e) {
         std::cerr << e.what() << std::endl;
+        exit_code = 1;
     }
-    return 0;
+    return exit_code;
 }
 
 #ifndef Z80ASM_TEST_BUILD

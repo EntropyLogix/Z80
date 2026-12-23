@@ -23,7 +23,7 @@
     
     ; Macro to wait for a number of NOPs
     WAIT_NOPS MACRO count
-        REPT count
+        REPT {count}
             NOP
         ENDR
     ENDM

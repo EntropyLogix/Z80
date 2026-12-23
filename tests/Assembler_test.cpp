@@ -5670,6 +5670,216 @@ TEST_CASE(MemoryMapPhaseDephase) {
     if (ok) tests_passed++; else tests_failed++;
 }
 
+TEST_CASE(MacroMissingNamedParameterExpandsEmpty) {
+    ASSERT_CODE(R"(
+        b EQU 7
+        M MACRO a, b
+            IFNB {b}
+                DB 0xEE
+            ELSE
+                DB 0x11
+            ENDIF
+            DB "x{b}"
+        ENDM
+        M 5
+    )", {0x11, 'x'});
+
+    Z80::StandardBus bus;
+    bus.poke(0x1234, 0xAB);
+    MockFileProvider file_provider;
+    file_provider.add_source("main.asm", R"(
+        addr EQU 0x1234
+        M MACRO a
+            DB {addr}
+        ENDM
+        M 5
+    )");
+    Z80::Assembler<Z80::StandardBus> assembler(&bus, &file_provider);
+    bool success = true;
+    try {
+        assembler.compile("main.asm", 0x0000);
+    } catch (const std::runtime_error&) {
+        success = false;
+    }
+    CHECK_TEST(success, "brace expression naming a non-parameter compiles");
+    auto blocks = assembler.get_blocks();
+    CHECK_TEST(!blocks.empty() && blocks[0].size == 1 && bus.peek(blocks[0].start_address) == 0xAB, "brace expression naming a non-parameter reads memory");
+}
+
+TEST_CASE(MacroParameterWithoutBracesRejectedEvenWithSymbol) {
+    std::string code = R"(
+        val EQU 99
+        M MACRO val
+            DB val
+        ENDM
+        M 5
+    )";
+    Z80::StandardBus bus;
+    MockFileProvider file_provider;
+    file_provider.add_source("main.asm", code);
+    Z80::Assembler<Z80::StandardBus> assembler(&bus, &file_provider);
+    try {
+        assembler.compile("main.asm");
+        std::cerr << "Failing code:\n---\n" << code << "\n---\n";
+        std::cerr << "Assertion failed: Compilation succeeded but should fail on bare macro parameter.\n";
+        tests_failed++;
+    } catch (const std::runtime_error& e) {
+        std::string msg = e.what();
+        if (msg.find("Undefined symbol 'val'") != std::string::npos &&
+            msg.find("matches a macro parameter name") != std::string::npos &&
+            msg.find("Did you forget braces?") != std::string::npos &&
+            msg.find("Use '{val}'") != std::string::npos)
+            tests_passed++;
+        else {
+            std::cerr << "Failing code:\n---\n" << code << "\n---\n";
+            std::cerr << "Assertion failed: Wrong error message. Got: " << msg << "\n";
+            tests_failed++;
+        }
+    }
+}
+
+TEST_CASE(MacroParameterWithoutBracesAllowedCases) {
+    ASSERT_CODE(R"(
+        x EQU 5
+        M MACRO x
+            DB {x}
+        ENDM
+        M x
+    )", {0x05});
+
+    ASSERT_CODE(R"(
+        M MACRO a, val
+            LD A, {a}
+            DB "val"
+            DB 'a'
+            ; val and a in a comment
+        ENDM
+        M 7, 9
+    )", {0x3E, 0x07, 'v', 'a', 'l', 'a'});
+
+    ASSERT_CODE(R"(
+        valid EQU 1
+        M MACRO val
+            DB valid
+        ENDM
+        M 5
+    )", {0x01});
+}
+
+TEST_CASE(MacroLocalLabelPreservesTexts) {
+    ASSERT_CODE(R"(
+        DELAY MACRO
+            LOCAL loop
+            DB "loop", 'loop'
+        loop:
+            DJNZ loop
+        ENDM
+        DELAY
+    )", {'l', 'o', 'o', 'p', 'l', 'o', 'o', 'p', 0x10, 0xFE});
+}
+
+TEST_CASE(MacroNestingDepthLimit) {
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    config.compilation.max_macro_depth = 4;
+    Z80::StandardBus bus;
+    MockFileProvider file_provider;
+    file_provider.add_source("main.asm", "M MACRO\nM\nENDM\nM\n");
+    Z80::Assembler<Z80::StandardBus> assembler(&bus, &file_provider, config);
+    try {
+        assembler.compile("main.asm");
+        std::cerr << "Assertion failed: Recursive macro compilation succeeded.\n";
+        tests_failed++;
+    } catch (const std::runtime_error& e) {
+        std::string msg = e.what();
+        if (msg.find("depth") != std::string::npos && msg.find("'M'") != std::string::npos)
+            tests_passed++;
+        else {
+            std::cerr << "Assertion failed: Wrong recursion error message. Got: " << msg << "\n";
+            tests_failed++;
+        }
+    }
+
+    config.compilation.max_macro_depth = 2;
+    Z80::StandardBus bus_in_limit;
+    file_provider.add_source("main.asm", "INNER MACRO\nDB 1\nENDM\nOUTER MACRO\nINNER\nENDM\nOUTER\n");
+    Z80::Assembler<Z80::StandardBus> assembler_in_limit(&bus_in_limit, &file_provider, config);
+    bool success = true;
+    try {
+        assembler_in_limit.compile("main.asm");
+    } catch (const std::runtime_error&) {
+        success = false;
+    }
+    CHECK_TEST(success, "macro nesting within the configured limit compiles");
+}
+
+TEST_CASE(UndocumentedInFWithC) {
+    ASSERT_CODE("IN F,(C)", {0xED, 0x70});
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    config.compilation.enable_undocumented = false;
+    ASSERT_COMPILE_FAILS_WITH_OPTS("IN F,(C)", config);
+    ASSERT_COMPILE_FAILS_WITH_OPTS("IN (C)", config);
+    ASSERT_CODE("OPTION -UNDOC\nOPTION +UNDOC\nIN F,(C)", {0xED, 0x70});
+}
+
+TEST_CASE(Z80Asm_ErrorExitCodes) {
+    std::string base_name = "test_z80asm_error_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    std::string asm_filename = base_name + ".asm";
+    std::string bin_filename = base_name + ".bin";
+    std::string map_filename = base_name + ".map";
+    std::string lst_filename = base_name + ".lst";
+    std::vector<std::string> args_str = { "Z80Asm", asm_filename };
+    std::vector<char*> argv;
+    for (auto& s : args_str) argv.push_back(const_cast<char*>(s.data()));
+    auto run_captured = [&]() {
+        std::stringstream out, err;
+        std::streambuf* old_out = std::cout.rdbuf(out.rdbuf());
+        std::streambuf* old_err = std::cerr.rdbuf(err.rdbuf());
+        int result = run_z80asm(argv.size(), argv.data());
+        std::cout.rdbuf(old_out);
+        std::cerr.rdbuf(old_err);
+        return result;
+    };
+    auto cleanup = [&]() {
+        std::error_code ec;
+        std::filesystem::remove_all(asm_filename, ec);
+        std::filesystem::remove_all(bin_filename, ec);
+        std::filesystem::remove_all(map_filename, ec);
+        std::filesystem::remove_all(lst_filename, ec);
+    };
+
+    {
+        std::ofstream f(asm_filename);
+        f << "  ORG\n";
+    }
+    CHECK_TEST(run_captured() != 0, "Z80Asm returns non-zero on assembly error");
+    cleanup();
+
+    {
+        std::ofstream f(asm_filename);
+        f << "NOP\n";
+    }
+
+    std::filesystem::create_directory(bin_filename);
+    CHECK_TEST(run_captured() != 0, "Z80Asm returns non-zero on bin write error");
+    cleanup();
+
+    {
+        std::ofstream f(asm_filename);
+        f << "NOP\n";
+    }
+    std::filesystem::create_directory(map_filename);
+    CHECK_TEST(run_captured() != 0, "Z80Asm returns non-zero on map write error");
+    cleanup();
+
+    {
+        std::ofstream f(asm_filename);
+        f << "NOP\n";
+    }
+    std::filesystem::create_directory(lst_filename);
+    CHECK_TEST(run_captured() != 0, "Z80Asm returns non-zero on listing write error");
+    cleanup();
+}
+
 TEST_CASE(Z80Asm_Utils) {
     // Test format_hex
     if (format_hex(0x1A, 2) != "0x1A") {

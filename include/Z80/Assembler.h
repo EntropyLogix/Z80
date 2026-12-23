@@ -227,6 +227,16 @@
 //
 //   Parameters: `{name}` (named), `\1`...\`\9` (positional), `\0` (arg count).
 //
+//   A declared parameter that a call does not provide expands to empty text in
+//   `{name}`, just like `\n`. `{address}` that is not a parameter name still
+//   reads memory.
+//
+//   A parameter name used in a macro body without braces is an error with a
+//   hint to use `{name}`, even when a symbol with that name exists. The check
+//   reads the macro body from the source file before substitution, so `x EQU 5`,
+//   `M MACRO x`, `DB {x}` and `M x` are valid. Texts, comments and reserved
+//   words are not checked, so a parameter `a` and `LD a, {a}` work.
+//
 //   Example:
 //     // A macro that defines a series of bytes from its arguments
 //     WRITE_BYTES MACRO
@@ -442,6 +452,7 @@ public:
         struct CompilationOptions {
             int max_passes = 10;
             int max_while_iterations = 10000;
+            int max_macro_depth = 100;
             bool enable_optimization = true;
             bool enable_undocumented = true;
             bool enable_z80n = true;
@@ -639,6 +650,68 @@ protected:
              error_stream << "\n    " << m_context.source.source_location->content;
         throw std::runtime_error(error_stream.str());
     }
+    void report_macro_param_braces_hint(const std::string& symbol) const {
+        report_error("Undefined symbol '" + symbol + "'. It matches a macro parameter name. Did you forget braces? Use '{" + symbol + "}' to access the parameter value.");
+    }
+    void check_macro_body_parameters(const std::vector<std::string>& arg_names, const std::string& line) const {
+        if (arg_names.empty())
+            return;
+        const auto& comment_options = m_config.comments;
+        char quote = 0;
+        for (size_t i = 0; i < line.length();) {
+            char c = line[i];
+            if (quote) {
+                if (c == '\\' && i + 1 < line.length()) {
+                    i += 2;
+                    continue;
+                }
+                if (c == quote)
+                    quote = 0;
+                ++i;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+                ++i;
+                continue;
+            }
+            if (comment_options.enabled && comment_options.allow_semicolon && c == ';')
+                break;
+            if (comment_options.enabled && comment_options.allow_cpp_style && c == '/' && i + 1 < line.length() && line[i + 1] == '/')
+                break;
+            if (comment_options.enabled && comment_options.allow_block && c == '/' && i + 1 < line.length() && line[i + 1] == '*') {
+                size_t end_comment = line.find("*/", i + 2);
+                if (end_comment == std::string::npos)
+                    break;
+                i = end_comment + 2;
+                continue;
+            }
+            if (c == '{') {
+                size_t end_brace = line.find('}', i + 1);
+                if (end_brace != std::string::npos) {
+                    std::string braced = line.substr(i + 1, end_brace - i - 1);
+                    if (std::find(arg_names.begin(), arg_names.end(), braced) != arg_names.end()) {
+                        i = end_brace + 1;
+                        continue;
+                    }
+                }
+            }
+            if (Strings::is_label_char(c) && !std::isdigit(static_cast<unsigned char>(c))) {
+                size_t j = i;
+                while (j < line.length() && Strings::is_label_char(line[j]))
+                    ++j;
+                std::string word = line.substr(i, j - i);
+                std::string upper_word = word;
+                Strings::to_upper(upper_word);
+                if (!m_keywords.is_reserved(upper_word) &&
+                    std::find(arg_names.begin(), arg_names.end(), word) != arg_names.end())
+                    report_macro_param_braces_hint(word);
+                i = j;
+                continue;
+            }
+            ++i;
+        }
+    }
     class IPhasePolicy;
     class Expressions;
     class Strings {
@@ -745,17 +818,36 @@ protected:
         static void replace_labels(std::string& str, const std::string& label, const std::string& replacement) {
             if (label.empty())
                 return;
+            char quote = 0;
             size_t start_pos = 0;
-            while ((start_pos = str.find(label, start_pos)) != std::string::npos) {
-                bool prefix_ok = (start_pos == 0) || !is_label_char(str[start_pos - 1]);
-                size_t suffix_pos = start_pos + label.length();
-                bool suffix_ok = (suffix_pos == str.length()) || !is_label_char(str[suffix_pos]);
-                if (prefix_ok && suffix_ok) {
-                    str.replace(start_pos, label.length(), replacement);
-                    start_pos += replacement.length();
-                } else {
-                    start_pos += 1;
+            while (start_pos < str.length()) {
+                char c = str[start_pos];
+                if (quote) {
+                    if (c == '\\' && start_pos + 1 < str.length()) {
+                        start_pos += 2;
+                        continue;
+                    }
+                    if (c == quote)
+                        quote = 0;
+                    ++start_pos;
+                    continue;
                 }
+                if (c == '"' || c == '\'') {
+                    quote = c;
+                    ++start_pos;
+                    continue;
+                }
+                if (str.compare(start_pos, label.length(), label) == 0) {
+                    bool prefix_ok = (start_pos == 0) || !is_label_char(str[start_pos - 1]);
+                    size_t suffix_pos = start_pos + label.length();
+                    bool suffix_ok = (suffix_pos == str.length()) || !is_label_char(str[suffix_pos]);
+                    if (prefix_ok && suffix_ok) {
+                        str.replace(start_pos, label.length(), replacement);
+                        start_pos += replacement.length();
+                        continue;
+                    }
+                }
+                ++start_pos;
             }
         }
         static bool is_number(const std::string& s, int64_t& out_value, const typename Config::NumberOptions& options = get_default_config().numbers) {
@@ -1165,8 +1257,10 @@ protected:
                             auto args = tokens[1].to_arguments();
                             for(const auto& arg : args)
                                 current_macro.local_labels.push_back(arg.original());
-                        } else
+                        } else {
+                            m_context.assembler.check_macro_body_parameters(current_macro.arg_names, line);
                             current_macro.body.push_back(line);
+                        }
                     }
                     output_source.push_back({identifier, line_number, line, original_line});
                     continue;
@@ -1237,6 +1331,11 @@ protected:
             if (upper_operand_string == "(C)") {
                  operand.type = Operand::Type::MEM_REG16;
                  operand.str_val = "C";
+                 return operand;
+            }
+            if (mnemonic == "IN" && upper_operand_string == "F") {
+                 operand.type = Operand::Type::REG8;
+                 operand.str_val = "F";
                  return operand;
             }
             if ((mnemonic == "RET" || mnemonic == "JP" || mnemonic == "CALL" || mnemonic == "JR") && is_condition(upper_operand_string)) {
@@ -3120,6 +3219,9 @@ protected:
             macro_state.next_line_index = macro_state.macro.body.size();
         }
         virtual void on_macro(const std::string& name, const std::vector<std::string>& parameters) {
+            const auto& compilation = m_context.assembler.m_config.compilation;
+            if (compilation.max_macro_depth <= 0 || m_context.macros.stack.size() >= static_cast<size_t>(compilation.max_macro_depth))
+                m_context.assembler.report_error("Macro nesting depth limit (" + std::to_string(compilation.max_macro_depth) + ") exceeded while calling macro '" + name + "'.");
             typename Context::Macros::Macro macro = m_context.macros.definitions.at(name);
             if (!macro.local_labels.empty()) {
                 std::string unique_id_str = std::to_string(m_context.macros.unique_id_counter++);
@@ -3167,7 +3269,7 @@ protected:
             const auto& current_macro_state = m_context.macros.stack.back();
             for (const auto& arg_name : current_macro_state.macro.arg_names) {
                 if (arg_name == symbol)
-                    m_context.assembler.report_error("Undefined symbol '" + symbol + "'. It matches a macro parameter name. Did you forget braces? Use '{" + symbol + "}' to access the parameter value.");
+                    m_context.assembler.report_macro_param_braces_hint(symbol);
             }
         }
     protected:
@@ -4731,6 +4833,8 @@ protected:
                 }
             }
             if (mnemonic == "IN" && op.type == Operands::Operand::Type::MEM_REG16 && op.str_val == "C") {
+                if (!check_undocumented())
+                    return false;
                 assemble({0xED, 0x70}, true);
                 return true;
             }
@@ -5159,6 +5263,8 @@ protected:
             }
             if (mnemonic == "IN" && this->match_reg8(op1) && this->match_mem_reg16(op2) && op2.str_val == "C") {
                 if (op1.str_val == "F") {
+                    if (!check_undocumented())
+                        return false;
                     assemble({0xED, 0x70}, true);
                     return true;
                 }
@@ -6028,11 +6134,10 @@ protected:
                         auto it = std::find(current_macro_state.macro.arg_names.begin(), current_macro_state.macro.arg_names.end(), arg_name);
                         if (it != current_macro_state.macro.arg_names.end()) {
                             size_t arg_index = std::distance(current_macro_state.macro.arg_names.begin(), it);
-                            if (arg_index < current_macro_state.parameters.size()) {
+                            if (arg_index < current_macro_state.parameters.size())
                                 final_line += current_macro_state.parameters[arg_index];
-                                i = end_brace;
-                                continue;
-                            }
+                            i = end_brace;
+                            continue;
                         }
                     }
                 }
