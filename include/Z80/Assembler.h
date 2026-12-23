@@ -2609,6 +2609,7 @@ protected:
     public:
         virtual ~IPhasePolicy() = default;
         virtual Context& context() = 0;
+        virtual bool is_assembly_phase() const { return false; }
 
         virtual void on_initialize() = 0;
         virtual void on_finalize() = 0;
@@ -3591,6 +3592,7 @@ protected:
         virtual ~AssemblyPhase() = default;
         
         void set_memory_map(std::vector<uint8_t>* map) { m_memory_map = map; }
+        virtual bool is_assembly_phase() const override { return true; }
 
         virtual void on_initialize() override {
             this->reset_symbols_index();
@@ -5582,7 +5584,7 @@ protected:
             auto& macros = m_policy.context().macros;
             if (!active) {
                 macros.inactive_definition_reaches[name]++;
-                if (macros.forward_unique_macros.count(name))
+                if (m_policy.is_assembly_phase() && macros.forward_unique_macros.count(name))
                     m_policy.context().assembler.report_error("Macro '" + name + "' is defined only in an inactive conditional branch.");
                 return;
             }
@@ -5754,10 +5756,16 @@ protected:
                 const auto& definitions = definitions_it->second;
                 auto inactive_it = macros.inactive_definition_reaches.find(potential_macro_name);
                 size_t inactive_seen = inactive_it == macros.inactive_definition_reaches.end() ? 0 : inactive_it->second;
-                if (inactive_seen == definitions.size())
-                    m_policy.context().assembler.report_error("Macro '" + potential_macro_name + "' has no active definition.");
-                if (definitions.size() > 1)
-                    m_policy.context().assembler.report_error("Macro '" + potential_macro_name + "' called before its first active definition.");
+                bool all_inactive = inactive_seen == definitions.size();
+                bool multiple = definitions.size() > 1;
+                if (m_policy.is_assembly_phase()) {
+                    if (all_inactive)
+                        m_policy.context().assembler.report_error("Macro '" + potential_macro_name + "' has no active definition.");
+                    if (multiple)
+                        m_policy.context().assembler.report_error("Macro '" + potential_macro_name + "' called before its first active definition.");
+                } else if (all_inactive || multiple) {
+                    return true;
+                }
                 macros.forward_unique_macros.insert(potential_macro_name);
             }
             std::vector<std::string> params;

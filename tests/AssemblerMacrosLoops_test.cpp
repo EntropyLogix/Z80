@@ -1297,3 +1297,74 @@ ENDM
     M
     DB 0x22)", "Macro 'M' has no active definition.");
 }
+
+TEST_CASE(MacroDefinitionsResolvedAcrossPhases) {
+    ASSERT_CODE(R"(    ORG 0x8000
+    M
+    IF DEBUG
+M MACRO
+    DB 7
+    ENDM
+    ENDIF
+DEBUG EQU 1)", {0x07});
+    ASSERT_CODE(R"(    ORG 0x8000
+    IF DEBUG
+M MACRO
+    DB 7
+    ENDM
+    ENDIF
+    M
+DEBUG EQU 1)", {0x07});
+    ASSERT_CODE(R"(    ORG 0x8000
+    IF DEBUG
+M MACRO
+    DB 7
+    ENDM
+    ENDIF
+    IF DEBUG == 2
+M MACRO
+    DB 9
+    ENDM
+    ENDIF
+    M
+DEBUG EQU 1)", {0x07});
+    ASSERT_CODE(R"(    ORG 0x8000
+    IF DEBUG
+M MACRO
+    DB 7
+    ENDM
+    ENDIF
+    M
+    IF DEBUG == 2
+M MACRO
+    DB 9
+    ENDM
+    ENDIF
+DEBUG EQU 1)", {0x07});
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(    ORG 0x8000
+    M
+    IF DEBUG
+M MACRO
+    DB 7
+    ENDM
+    ENDIF
+DEBUG EQU 0)", "Macro 'M' is defined only in an inactive conditional branch.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(    ORG 0x8000
+    IF DEBUG
+M MACRO
+    DB 7
+    ENDM
+    ENDIF
+    M
+DEBUG EQU 0)", "Macro 'M' has no active definition.");
+    ASSERT_CODE(R"(    ORG 0x8000
+    M
+    IF DEBUG
+M MACRO
+    DB 7
+    ENDM
+    ENDIF
+AFTER:
+    DW AFTER
+DEBUG EQU 1)", {0x07, 0x01, 0x80});
+}
