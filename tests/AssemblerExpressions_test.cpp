@@ -281,11 +281,11 @@ TEST_CASE(ExpressionOperators) {
     ASSERT_CODE("LD A, LOW(0x1234)", {0x3E, 0x34});
 
     // Invalid expressions
-    ASSERT_COMPILE_FAILS("LD A, 10 / 0");
-    ASSERT_COMPILE_FAILS("LD A, 10 MOD 0");
-    ASSERT_COMPILE_FAILS("LD A, 10 % 0");
-    ASSERT_COMPILE_FAILS("LD A, (10 + 2"); // Missing closing parenthesis
-    ASSERT_COMPILE_FAILS("LD A, 10 + * 2"); // Invalid syntax
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 10 / 0", "Division by zero.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 10 MOD 0", "Division by zero.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 10 % 0", "Division by zero.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, (10 + 2", "Mismatched parentheses or braces in expression."); // Missing closing parenthesis
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 10 + * 2", "Invalid expression syntax for binary operator."); // Invalid syntax
 }
 
 TEST_CASE(MathFunctionsInExpressions) {
@@ -393,10 +393,10 @@ TEST_CASE(FloatingPointAndVariadicExpressions) {
     ASSERT_CODE("LD A, MIN(HIGH(0x1234), LOW(0x1234), 3.14*8)", {0x3E, 18}); // MIN(18, 52, 25)
 
     // Test error cases for MIN/MAX
-    ASSERT_COMPILE_FAILS("LD A, MIN()"); // No arguments
-    ASSERT_COMPILE_FAILS("LD A, MIN(10)"); // One argument
-    ASSERT_COMPILE_FAILS("LD A, MAX()"); // No arguments
-    ASSERT_COMPILE_FAILS("LD A, MAX(10)"); // One argument
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, MIN()", "Function MIN expects at least 2 arguments, but got 0"); // No arguments
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, MIN(10)", "Function MIN expects at least 2 arguments, but got 1"); // One argument
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, MAX()", "Function MAX expects at least 2 arguments, but got 0"); // No arguments
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, MAX(10)", "Function MAX expects at least 2 arguments, but got 1"); // One argument
 }
 
 TEST_CASE(SignedNumbersFix) {
@@ -599,7 +599,15 @@ TEST_CASE(CustomFunctionsAndConstants) {
         Z80::StandardBus bus;
         MockFileProvider file_provider;
         TestAssembler assembler(&bus, &file_provider);
-        ASSERT_COMPILE_FAILS_WITH_OPTS("assembler.add_custom_constant(\"TRUE\", 99)", {});
+        bool threw = false;
+        std::string message;
+        try {
+            assembler.public_add_custom_constant("TRUE", 99);
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            message = e.what();
+        }
+        CHECK_TEST(threw && message.find("Cannot override built-in constant: TRUE") != std::string::npos, "Custom constant cannot override built-in");
     }
 
     // Test 4: Add a custom function with no arguments
@@ -647,9 +655,15 @@ TEST_CASE(CustomFunctionsAndConstants) {
         MockFileProvider file_provider;
         TestAssembler assembler(&bus, &file_provider);
         TestAssembler::FunctionInfo dummy_func = {0, nullptr};
-        // This should throw an exception during add_custom_function, which the test framework doesn't catch well.
-        // We expect the compile to fail because the error is reported.
-        ASSERT_COMPILE_FAILS_WITH_OPTS("assembler.add_custom_function(\"SIN\", dummy_func)", {});
+        bool threw = false;
+        std::string message;
+        try {
+            assembler.public_add_custom_function("SIN", dummy_func);
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            message = e.what();
+        }
+        CHECK_TEST(threw && message.find("Cannot override built-in function: SIN") != std::string::npos, "Custom function cannot override built-in");
     }
 }
 
@@ -662,7 +676,7 @@ TEST_CASE(NewOperators) {
     // Number + String (Len=1)
     ASSERT_CODE("DB 1 + \"A\"", {66});
     // String (Len>1) + Number -> ERROR
-    ASSERT_COMPILE_FAILS("DB \"AB\" + 1");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB \"AB\" + 1", "Type Mismatch in +: Expected number or single-character string.");
 
     // Operator + (Concatenation for strings)
     ASSERT_CODE("DB \"A\" + \"B\"", {'A', 'B'});
@@ -761,7 +775,7 @@ TEST_CASE(StringMemoryAddressing) {
 
     // LD B, ("A") -> LD B, (65) -> Invalid instruction (LD r, (nn) does not exist for B)
     // Parentheses denote memory access, and Z80 only supports LD A, (nn) for 8-bit registers.
-    ASSERT_COMPILE_FAILS("LD B, (\"A\")");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD B, (\"A\")", "Invalid instruction or operands for mnemonic: LD");
 }
 
 TEST_CASE(IndexedAddressingWithExpressions) {
@@ -796,8 +810,8 @@ TEST_CASE(RelationalAndEqualityOperators) {
     
     // String vs String (Lexicographical)
     // Removed: Relational operators no longer support strings
-    ASSERT_COMPILE_FAILS("DB \"AA\" < \"AB\"");
-    ASSERT_COMPILE_FAILS("DB \"10\" < \"2\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB \"AA\" < \"AB\"", "Type Mismatch in <: Expected number or single-character string.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB \"10\" < \"2\"", "Type Mismatch in <: Expected number or single-character string.");
     
     // Mixed (String len=1 vs Number)
     ASSERT_CODE("DB \"A\" > 64", {1});
@@ -905,7 +919,7 @@ TEST_CASE(ExpressionFunctionsCoverage) {
     ASSERT_CODE("DB ISNUMBER(123), ISNUMBER(\"123\"), ISNUMBER(\"abc\")", {1, 1, 0});
     
     // VAL error handling
-    ASSERT_COMPILE_FAILS("DB VAL(\"abc\")");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\"abc\")", "VAL argument is not a valid number: \"abc\"");
     
     // ASC
     ASSERT_CODE("DB ASC(\"A\"), ASC(\"Hello\")", {65, 72});
@@ -969,8 +983,8 @@ TEST_CASE(TryGetValCoverage) {
 }
 
 TEST_CASE(AssemblerCoverage_Expressions) {
-    ASSERT_COMPILE_FAILS("DB {");
-    ASSERT_COMPILE_FAILS("DB }");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB {", "Invalid expression syntax.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB }", "Mismatched braces {} in expression.");
 }
 
 TEST_CASE(FloatModulo) {
@@ -986,9 +1000,9 @@ TEST_CASE(ExpressionsDisabled) {
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.expressions.enabled = false;
     ASSERT_CODE_WITH_OPTS("LD A, 10", {0x3E, 0x0A}, config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 1+1", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 1+1", config, "Invalid expression or unknown operand: '1+1'");
 }
 
 TEST_CASE(StringAsNumberExpected) {
-    ASSERT_COMPILE_FAILS("LD A, \"AB\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, \"AB\"", "Invalid instruction or operands for mnemonic: LD");
 }

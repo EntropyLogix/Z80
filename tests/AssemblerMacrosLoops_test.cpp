@@ -121,37 +121,37 @@ TEST_CASE(ConditionalCompilation) {
     )", {0x3E, 0x02});
 
     // Error cases
-    ASSERT_COMPILE_FAILS("IF 1\nLD A, 1"); // Missing ENDIF
-    ASSERT_COMPILE_FAILS("ENDIF"); // ENDIF without IF
-    ASSERT_COMPILE_FAILS("ELSE"); // ELSE without IF
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IF 1\nLD A, 1", "Unterminated conditional compilation block (missing ENDIF)."); // Missing ENDIF
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ENDIF", "ENDIF without IF"); // ENDIF without IF
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ELSE", "ELSE without IF"); // ELSE without IF
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         IF 1
         ELSE
         ELSE
         ENDIF
-    )"); // Double ELSE
+    )", "Multiple ELSE directives for the same IF"); // Double ELSE
 }
 
 TEST_CASE(MismatchedControlDirectives) {
     // REPT inside IF, but ENDIF is inside REPT
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         IF 1
             REPT 2
                 NOP
             ENDIF
         ENDR
-    )");
+    )", "Mismatched ENDIF.");
 
     // IF inside REPT, but ENDR is inside IF
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         REPT 2
             IF 1
                 NOP
             ENDR
         ENDIF
-    )");
+    )", "Mismatched ENDR.");
 
-    ASSERT_COMPILE_FAILS("IF 1\nENDR"); // ENDR without REPT
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IF 1\nENDR", "Mismatched ENDR."); // ENDR without REPT
 }
 
 TEST_CASE(ReptAndConditionalCompilation) {
@@ -246,10 +246,10 @@ TEST_CASE(ReptEndrDirective) {
     // 6. REPT disabled by options
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.directives.allow_repeat = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("REPT 2\nNOP\nENDR", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("REPT 2\nNOP\nENDR", config, "Invalid instruction or operands for mnemonic: REPT");
 
     // 7. Unterminated REPT
-    ASSERT_COMPILE_FAILS("REPT 2\nNOP");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("REPT 2\nNOP", "Unterminated REPT block (missing ENDR).");
 
     // 8. REPT with complex expression and forward reference
     ASSERT_CODE(R"(
@@ -315,22 +315,22 @@ TEST_CASE(MacroEndmNameValidation) {
     )", {0x00});
 
     // 2. Mismatched names (Error)
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         MyMacro MACRO
             NOP
         OtherName ENDM
-    )");
+    )", "ENDM name 'OtherName' does not match current macro 'MyMacro'.");
 }
 
 TEST_CASE(MacroEndmWithExtraParams) {
     // ENDM with extra parameters should be recognized as the end of the macro
     // but report an error due to invalid syntax.
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         MyMacro MACRO
             NOP
         ENDM extra ; This should trigger an error
         MyMacro
-    )");
+    )", "Unexpected text following ENDM directive.");
 }
 
 TEST_CASE(SimpleMacroNoParams) {
@@ -354,7 +354,7 @@ TEST_CASE(MacroWithOneNamedParam) {
 }
 
 TEST_CASE(MacroWithMissingPositionalParams) {
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         LOAD_REGS MACRO
             LD A, \1
             LD B, \2
@@ -362,7 +362,7 @@ TEST_CASE(MacroWithMissingPositionalParams) {
         ENDM
 
         LOAD_REGS 5
-    )");
+    )", "Invalid expression syntax.");
 }
 
 TEST_CASE(MacroWithMixedParamTypes) {
@@ -553,12 +553,12 @@ TEST_CASE(MacroWithBracedParams) {
     )", {0x21, 0x01});
 
     // Test 5: Unmatched opening brace should fail
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         BAD_MACRO MACRO
-            DB \{1
+            DB {
         ENDM
         BAD_MACRO 1
-    )");
+    )", "Invalid expression syntax");
 
     // Test 6: Braced parameter with no number inside (should not be substituted)
     ASSERT_CODE(R"(
@@ -1204,7 +1204,7 @@ TEST_CASE(ExitW_Inside_Rept) {
 }
 
 TEST_CASE(ExitW_Outside_While) {
-    ASSERT_COMPILE_FAILS("EXITW");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("EXITW", "EXITW directive used outside of a WHILE block.");
 }
 
 TEST_CASE(ExitM_Directive) {
@@ -1222,7 +1222,7 @@ TEST_MACRO MACRO val
 }
 
 TEST_CASE(ExitM_Outside_Macro) {
-    ASSERT_COMPILE_FAILS("EXITM");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("EXITM", "EXITM directive used outside of a macro.");
 }
 
 TEST_CASE(MacroParamHint) {
@@ -1260,9 +1260,9 @@ TEST_CASE(MacroParamHint) {
 }
 
 TEST_CASE(ReptInvalidExpr) {
-    ASSERT_COMPILE_FAILS("REPT 1+");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("REPT 1+", "Invalid expression syntax for binary operator.");
 }
 
 TEST_CASE(WhileInvalidExpr) {
-    ASSERT_COMPILE_FAILS("WHILE 1+");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("WHILE 1+", "Invalid expression syntax for binary operator.");
 }

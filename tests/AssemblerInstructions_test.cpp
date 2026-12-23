@@ -555,25 +555,25 @@ TEST_CASE(UndocumentedInstructionsDisabled) {
     config.compilation.enable_undocumented = false;
 
     // SLL / SLI
-    ASSERT_COMPILE_FAILS_WITH_OPTS("SLL A", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("SLI B", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("SLL (HL)", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("SLL A", config, "Unknown mnemonic: A");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("SLI B", config, "Unknown mnemonic: B");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("SLL (HL)", config, "Unknown mnemonic: (HL)");
 
     // IXH/IXL/IYH/IYL usage
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, IXH", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD IXL, 10", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("INC IYH", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD A, IYL", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD IXH, IXL", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, IXH", config, "Invalid instruction or operands for mnemonic: LD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD IXL, 10", config, "Invalid instruction or operands for mnemonic: LD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("INC IYH", config, "Invalid instruction or operands for mnemonic: INC");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ADD A, IYL", config, "Invalid instruction or operands for mnemonic: ADD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD IXH, IXL", config, "Invalid instruction or operands for mnemonic: LD");
 
     // Undocumented IO
-    ASSERT_COMPILE_FAILS_WITH_OPTS("OUT (C), 0", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("OUT (C), 0", config, "Invalid instruction or operands for mnemonic: OUT");
 
     // Undocumented Shift/Rotate/Bit with copy to register
-    ASSERT_COMPILE_FAILS_WITH_OPTS("RLC (IX+0), B", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("SLA (IY+5), C", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("SET 1, (IX+0), B", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("RES 2, (IY+5), C", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("RLC (IX+0), B", config, "Invalid instruction or operands for mnemonic: RLC");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("SLA (IY+5), C", config, "Invalid instruction or operands for mnemonic: SLA");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("SET 1, (IX+0), B", config, "Invalid instruction or operands for mnemonic: SET");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("RES 2, (IY+5), C", config, "Invalid instruction or operands for mnemonic: RES");
 }
 
 TEST_CASE(Z80NInstructions) {
@@ -656,23 +656,23 @@ TEST_CASE(Z80NInstructionsDisabled) {
     ASSERT_CODE_WITH_OPTS("LDPIRX", {}, config);
     ASSERT_CODE_WITH_OPTS("LDDRX", {}, config);
 
-    ASSERT_COMPILE_FAILS_WITH_OPTS("TEST 0xAA", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("BSLA DE, B", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("BSRA DE, B", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("BSRL DE, B", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("BSRF DE, B", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("BRLC DE, B", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("MUL D, E", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD HL, A", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD DE, A", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD BC, A", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD HL, 0x1234", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD DE, 0x1234", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ADD BC, 0x1234", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("PUSH 0x1234", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("NEXTREG 0x10, 0x20", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("NEXTREG 0x10, A", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("JP (C)", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("TEST 0xAA", config, "Unknown mnemonic: 0XAA");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("BSLA DE, B", config, "Unknown mnemonic: DE,");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("BSRA DE, B", config, "Unknown mnemonic: DE,");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("BSRL DE, B", config, "Unknown mnemonic: DE,");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("BSRF DE, B", config, "Unknown mnemonic: DE,");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("BRLC DE, B", config, "Unknown mnemonic: DE,");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("MUL D, E", config, "Unknown mnemonic: D,");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ADD HL, A", config, "Invalid instruction or operands for mnemonic: ADD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ADD DE, A", config, "Invalid instruction or operands for mnemonic: ADD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ADD BC, A", config, "Invalid instruction or operands for mnemonic: ADD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ADD HL, 0x1234", config, "Invalid instruction or operands for mnemonic: ADD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ADD DE, 0x1234", config, "Invalid instruction or operands for mnemonic: ADD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ADD BC, 0x1234", config, "Invalid instruction or operands for mnemonic: ADD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("PUSH 0x1234", config, "Invalid instruction or operands for mnemonic: PUSH");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("NEXTREG 0x10, 0x20", config, "Unknown mnemonic: 0X10,");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("NEXTREG 0x10, A", config, "Unknown mnemonic: 0X10,");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("JP (C)", config, "Invalid instruction or operands for mnemonic: JP");
 }
 
 TEST_CASE(IndexedRegisterParts) {
@@ -761,8 +761,8 @@ TEST_CASE(RelativeJumpBoundaries) {
     assert_org_code("ORG 0x180\nDJNZ 0x102", 0x180, {0x10, 0x80}); // Max negative jump
 
     // Out of range tests
-    ASSERT_COMPILE_FAILS("ORG 0x100\nJR 0x182"); // offset = 128, out of range
-    ASSERT_COMPILE_FAILS("ORG 0x180\nJR 0x101"); // offset = -129, out of range
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ORG 0x100\nJR 0x182", "JR jump target out of range. Offset: 128"); // offset = 128, out of range
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ORG 0x180\nJR 0x101", "JR jump target out of range. Offset: -129"); // offset = -129, out of range
 }
 
 TEST_CASE(RegisterCaseInsensitivity) {
@@ -797,8 +797,8 @@ TEST_CASE(UndocumentedInFWithC) {
     ASSERT_CODE("IN F,(C)", {0xED, 0x70});
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.compilation.enable_undocumented = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("IN F,(C)", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("IN (C)", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("IN F,(C)", config, "Invalid instruction or operands for mnemonic: IN");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("IN (C)", config, "Invalid instruction or operands for mnemonic: IN");
     ASSERT_CODE("OPTION -UNDOC\nOPTION +UNDOC\nIN F,(C)", {0xED, 0x70});
 }
 
@@ -813,31 +813,31 @@ TEST_CASE(Undocumented_Bit_Ops_Three_Operands) {
     ASSERT_CODE_WITH_OPTS("RES 2, (IY+5), C", {0xFD, 0xCB, 0x05, 0x91}, config);
 
     // Error case: Bit > 7
-    ASSERT_COMPILE_FAILS_WITH_OPTS("SET 8, (IX+0), B", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("SET 8, (IX+0), B", config, "SET index must be 0-7");
 }
 
 TEST_CASE(MixIxIy) {
-    ASSERT_COMPILE_FAILS("LD IXH, IYH");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD IXH, IYH", "Cannot mix IX and IY register parts");
 }
 
 TEST_CASE(InOutPortCheck) {
-    ASSERT_COMPILE_FAILS("IN A, (0x100)");
-    ASSERT_COMPILE_FAILS("OUT (0x100), A");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IN A, (0x100)", "Port for IN instruction must be 8-bit");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("OUT (0x100), A", "Invalid instruction or operands for mnemonic: OUT");
 }
 
 TEST_CASE(OutCHl) {
-    ASSERT_COMPILE_FAILS("OUT (C), (HL)");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("OUT (C), (HL)", "Invalid instruction or operands for mnemonic: OUT");
 }
 
 TEST_CASE(BitSetResIndexCheck) {
-    ASSERT_COMPILE_FAILS("BIT 8, A");
-    ASSERT_COMPILE_FAILS("SET 8, A");
-    ASSERT_COMPILE_FAILS("RES 8, A");
-    ASSERT_COMPILE_FAILS("BIT 8, (IX+0)");
-    ASSERT_COMPILE_FAILS("SET 8, (IX+0)");
-    ASSERT_COMPILE_FAILS("RES 8, (IX+0)");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("BIT 8, A", "BIT index must be 0-7");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("SET 8, A", "SET index must be 0-7");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("RES 8, A", "RES index must be 0-7");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("BIT 8, (IX+0)", "BIT bit index must be 0-7");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("SET 8, (IX+0)", "SET bit index must be 0-7");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("RES 8, (IX+0)", "RES bit index must be 0-7");
     
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.compilation.enable_undocumented = true;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("SET 8, (IX+0), B", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("SET 8, (IX+0), B", config, "SET index must be 0-7");
 }

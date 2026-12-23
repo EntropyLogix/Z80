@@ -52,28 +52,28 @@ TEST_CASE(Directives) {
     ASSERT_CODE("ASCIZ \"Hello\"", {'H', 'e', 'l', 'l', 'o', 0x00});
     ASSERT_CODE("DZ \"Part1\", \", Part2\"", {'P', 'a', 'r', 't', '1', ',', ' ', 'P', 'a', 'r', 't', '2', 0x00});
     ASSERT_CODE("DZ \"Numbers: \", 1, 2, 3", {'N', 'u', 'm', 'b', 'e', 'r', 's', ':', ' ', 1, 2, 3, 0x00});
-    ASSERT_COMPILE_FAILS("DZ");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DZ", "DZ requires at least one argument.");
 }
 
 TEST_CASE(HexDirectives) {
     // DH - Define Hex (string literal)
     ASSERT_CODE("DH \"010203\"", {0x01, 0x02, 0x03});
-    ASSERT_COMPILE_FAILS("DH \"badc0de\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DH \"badc0de\"", "Hex string in DH must have an even number of characters: \"badc0de\"");
     ASSERT_CODE("DH \" 12 34 \"", {0x12, 0x34}); // Spaces should be ignored
     ASSERT_CODE("DH \"12\", \"34\"", {0x12, 0x34}); // Multiple arguments
-    ASSERT_COMPILE_FAILS("DH \"1\""); // Odd number of characters should fail
-    ASSERT_COMPILE_FAILS("DH \"123\""); // Odd number of characters should fail
-    ASSERT_COMPILE_FAILS("DH \"12G3\""); // Invalid hex character
-    ASSERT_COMPILE_FAILS("DH"); // No arguments
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DH \"1\"", "Hex string in DH must have an even number of characters: \"1\""); // Odd number of characters should fail
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DH \"123\"", "Hex string in DH must have an even number of characters: \"123\""); // Odd number of characters should fail
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DH \"12G3\"", "Invalid hex character in DH: \"g3\""); // Invalid hex character
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DH", "DH requires at least one string argument."); // No arguments
     ASSERT_CODE("DEFH \"010203\"", {0x01, 0x02, 0x03}); // DEFH as alias for DH
 
     // HEX - Define Hex (unquoted)
     ASSERT_CODE("HEX \"010203\"", {0x01, 0x02, 0x03});
-    ASSERT_COMPILE_FAILS("HEX \"badc0de\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("HEX \"badc0de\"", "Hex string in HEX must have an even number of characters: \"badc0de\"");
     ASSERT_CODE("HEX \"12\", \"34\"", {0x12, 0x34}); // Commas should be ignored
-    ASSERT_COMPILE_FAILS("HEX \"1\""); // Odd number of characters
-    ASSERT_COMPILE_FAILS("HEX \"123\""); // Odd number of characters
-    ASSERT_COMPILE_FAILS("HEX 12G3"); // Invalid hex character
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("HEX \"1\"", "Hex string in HEX must have an even number of characters: \"1\""); // Odd number of characters
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("HEX \"123\"", "Hex string in HEX must have an even number of characters: \"123\""); // Odd number of characters
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("HEX \"12G3\"", "Invalid hex character in HEX"); // Invalid hex character
     ASSERT_CODE("HEX \"12\", \"34\"\n NOP", {0x12, 0x34, 0x00}); // Should not consume next line
 }
 
@@ -90,7 +90,7 @@ TEST_CASE(Comments) {
     )", {0x3E, 0x01, 0x16, 0x04});
 
     // Test unterminated block comment
-    ASSERT_COMPILE_FAILS("LD A, 1 /* This comment is not closed");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LD A, 1 /* This comment is not closed", "Unterminated block comment");
 
     // Test C++ style comments
     ASSERT_CODE("LD A, 5 // This is a C++ style comment", {0x3E, 0x05});
@@ -127,9 +127,9 @@ TEST_CASE(CommentOptions) {
     // 1. Test: Comments completely disabled
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.comments.enabled = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 ; This is a comment", config); // Semicolon comment should be treated as code
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 /* This is a block comment */", config); // Block comment should be treated as code
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 // This is a cpp comment", config); // C++ style comment should be treated as code
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 ; This is a comment", config, "Invalid character in expression: ;"); // Semicolon comment should be treated as code
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 /* This is a block comment */", config, "Invalid expression syntax for binary operator."); // Block comment should be treated as code
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 // This is a cpp comment", config, "Invalid expression syntax for binary operator."); // C++ style comment should be treated as code
     ASSERT_CODE_WITH_OPTS("LD A, 5", {0x3E, 0x05}, config); // Regular instruction without comments should pass
 
     // 2. Semicolon comments disabled, block comments disabled (even if comments.enabled is true)
@@ -137,9 +137,9 @@ TEST_CASE(CommentOptions) {
     config.comments.allow_semicolon = false;
     config.comments.allow_block = false;
     config.comments.allow_cpp_style = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 ; This is a comment", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 // This is a cpp comment", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 /* This is a block comment */", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 ; This is a comment", config, "Invalid character in expression: ;");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 // This is a cpp comment", config, "Invalid expression syntax for binary operator.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 /* This is a block comment */", config, "Invalid expression syntax for binary operator.");
     ASSERT_CODE_WITH_OPTS("LD A, 5", {0x3E, 0x05}, config);
 
     // 3. Test: Only semicolon comments allowed
@@ -149,32 +149,32 @@ TEST_CASE(CommentOptions) {
     config.comments.allow_cpp_style = false;
     ASSERT_CODE_WITH_OPTS("LD A, 5 ; This is a comment", {0x3E, 0x05}, config); // Semicolon comment should pass
     ASSERT_CODE_WITH_OPTS("; ENTIRE LINE COMMENT\nLD B, 10", {0x06, 0x0A}, config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 /* This is a block comment */", config); // Block comment should fail
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 // This is a cpp comment", config); // C++ style comment should fail
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 /* This is a block comment */", config, "Invalid expression syntax for binary operator."); // Block comment should fail
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 // This is a cpp comment", config, "Invalid expression syntax for binary operator."); // C++ style comment should fail
 
     // 4. Test: Only block comments allowed
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.comments.allow_semicolon = false;
     config.comments.allow_cpp_style = false;
     config.comments.allow_block = true;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 ; This is a comment", config); // Semicolon should be invalid
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 ; This is a comment", config, "Invalid character in expression: ;"); // Semicolon should be invalid
     // Block comments should NOT allow multiple instructions on one line.
     // The parser should fail because it sees "LD A, 1 LD B, 2" after comment removal.
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 1/* comment */LD B, 2", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 1/**/LD B, 2", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 1/* comment */LD B, 2", config, "Invalid instruction or operands for mnemonic: LD");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 1/**/LD B, 2", config, "Invalid instruction or operands for mnemonic: LD");
     // However, a block comment that consumes the rest of the line is valid.
     ASSERT_CODE_WITH_OPTS("LD A, 1 /* comment */", {0x3E, 0x01}, config);
     // And multi-line block comments are also valid.
     ASSERT_CODE_WITH_OPTS("LD A, 1\n/* comment */\nLD B, 2", {0x3E, 0x01, 0x06, 0x02}, config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 // This is a cpp comment", config); // C++ style should be invalid
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 // This is a cpp comment", config, "Invalid expression syntax for binary operator."); // C++ style should be invalid
 
     // 5. Test: Only C++ style comments allowed
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.comments.allow_semicolon = false;
     config.comments.allow_block = false;
     config.comments.allow_cpp_style = true;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 ; This is a comment", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 5 /* This is a block comment */", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 ; This is a comment", config, "Invalid character in expression: ;");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 5 /* This is a block comment */", config, "Invalid expression syntax for binary operator.");
     ASSERT_CODE_WITH_OPTS("LD A, 5 // This is a cpp comment", {0x3E, 0x05}, config);
     ASSERT_CODE_WITH_OPTS("// ENTIRE LINE COMMENT\nLD B, 10", {0x06, 0x0A}, config);
 
@@ -183,7 +183,7 @@ TEST_CASE(CommentOptions) {
     ASSERT_CODE_WITH_OPTS("LD A, 5 ; This is a comment", {0x3E, 0x05}, config);
     ASSERT_CODE_WITH_OPTS("LD A, 6 // This is a cpp comment", {0x3E, 0x06}, config);
     // This should fail as it's two instructions on one line after comment removal.
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 1/* Start comment */LD B, 2", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 1/* Start comment */LD B, 2", config, "Invalid instruction or operands for mnemonic: LD");
     ASSERT_CODE_WITH_OPTS(R"(
         LD A, 1       /* Start comment
         LD B, 2       This is all commented out
@@ -193,12 +193,12 @@ TEST_CASE(CommentOptions) {
     // 7. Test: Unterminated block comment (should always fail if allow_block is true)
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.comments.allow_block = true;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 1 /* This comment is not closed", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 1 /* This comment is not closed", config, "Unterminated block comment");
 
     // 8. Test: Block comment with no content
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.comments.allow_block = true;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 1/**/LD B, 2", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 1/**/LD B, 2", config, "Invalid instruction or operands for mnemonic: LD");
 
     // 9. Test: Block comment spanning multiple lines
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
@@ -336,7 +336,7 @@ TEST_CASE(IncbinDirective) {
         config.directives.allow_incbin = false;
         MockFileProvider file_provider;
         file_provider.add_binary_source("data.bin", {0x01, 0x02});
-        ASSERT_COMPILE_FAILS_WITH_OPTS("INCBIN \"data.bin\"", config);
+        ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("INCBIN \"data.bin\"", config, "Invalid instruction or operands for mnemonic: INCBIN");
     }
 }
 
@@ -346,47 +346,47 @@ TEST_CASE(DirectiveOptions) {
     // 1. Test directives.enabled = false
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.enabled = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("VALUE EQU 10", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ORG 0x100", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("DB 1", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("IF 1\nENDIF", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ALIGN 4", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("VALUE EQU 10", config, "Unknown mnemonic: VALUE");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ORG 0x100", config, "Invalid instruction or operands for mnemonic: ORG");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("DB 1", config, "Invalid instruction or operands for mnemonic: DB");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("IF 1\nENDIF", config, "Invalid instruction or operands for mnemonic: IF");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ALIGN 4", config, "Invalid instruction or operands for mnemonic: ALIGN");
 
     // 2. Test directives.constants.enabled = false
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.constants.enabled = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("VALUE EQU 10", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("VALUE SET 10", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("VALUE EQU 10", config, "Unknown mnemonic: VALUE");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("VALUE SET 10", config, "Unknown mnemonic: VALUE");
     ASSERT_CODE_WITH_OPTS("ORG 0x100\nNOP", {0x00}, config); // Other directives should work
 
     // 3. Test directives.constants.allow_equ = false
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.constants.allow_equ = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("VALUE EQU 10", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("VALUE EQU 10", config, "Unknown mnemonic: VALUE");
     ASSERT_CODE_WITH_OPTS("VALUE SET 10\nLD A, VALUE", {0x3E, 10}, config);
 
     // 4. Test directives.constants.allow_set = false
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.constants.allow_set = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("VALUE SET 10", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("VALUE SET 10", config, "Unknown mnemonic: VALUE");
     ASSERT_CODE_WITH_OPTS("VALUE EQU 10\nLD A, VALUE", {0x3E, 10}, config);
 
     // 5. Test directives.allow_org = false
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.allow_org = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ORG 0x100", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ORG 0x100", config, "Invalid instruction or operands for mnemonic: ORG");
 
     // 6. Test directives.allow_align = false
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.allow_align = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("ALIGN 4", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("ALIGN 4", config, "Invalid instruction or operands for mnemonic: ALIGN");
 
     // 7. Test directives.allow_data_definitions = false
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.allow_data_definitions = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("DB 1", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("DW 1", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("DS 1", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("DB 1", config, "Invalid instruction or operands for mnemonic: DB");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("DW 1", config, "Invalid instruction or operands for mnemonic: DW");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("DS 1", config, "Invalid instruction or operands for mnemonic: DS");
 
     // 8. Test directives.allow_includes = false
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
@@ -408,17 +408,17 @@ TEST_CASE(DirectiveOptions) {
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.allow_conditionals = false;
     try {
-        ASSERT_COMPILE_FAILS_WITH_OPTS("IF 1\nNOP\nENDIF", config);
+        ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("IF 1\nNOP\nENDIF", config, "Invalid instruction or operands for mnemonic: IF");
     } catch (const std::exception& e) {
         // This is expected. The test macro doesn't propagate the exception, so we catch it here.
     }
-    ASSERT_COMPILE_FAILS_WITH_OPTS("IFDEF SYMBOL\nNOP\nENDIF", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("IFNDEF SYMBOL\nNOP\nENDIF", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("IFDEF SYMBOL\nNOP\nENDIF", config, "Invalid instruction or operands for mnemonic: IFDEF");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("IFNDEF SYMBOL\nNOP\nENDIF", config, "Invalid instruction or operands for mnemonic: IFNDEF");
 
     // 10. Test directives.allow_rept_endr = false (already tested in its own case, but good for completeness)
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.allow_repeat = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("REPT 2\nNOP\nENDR", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("REPT 2\nNOP\nENDR", config, "Invalid instruction or operands for mnemonic: REPT");
 
     // 10. Test that disabling conditional compilation doesn't affect other directives
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
@@ -432,8 +432,8 @@ TEST_CASE(DirectiveOptions) {
     // 11. Test directives.allow_phase = false
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
     config.directives.allow_phase = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("PHASE 0x8000", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("DEPHASE", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("PHASE 0x8000", config, "Invalid instruction or operands for mnemonic: PHASE");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("DEPHASE", config, "Invalid instruction or operands for mnemonic: DEPHASE");
 
     // 12. Test directives.allow_phase = true (default)
     config = Z80::Assembler<Z80::StandardBus>::get_default_config();
@@ -467,8 +467,8 @@ TEST_CASE(DgDirective) {
     ASSERT_CODE("DEFG \"00001111\"", {0x0F});
 
     // Test 7: Error cases
-    ASSERT_COMPILE_FAILS("DG \"1010101\""); // Not a multiple of 8 bits
-    ASSERT_COMPILE_FAILS("DG 123"); // Not a string literal
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DG \"1010101\"", "Bit stream data for DG must be in multiples of 8. Total bits: 7"); // Not a multiple of 8 bits
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DG 123", "DG directive requires a string literal operand."); // Not a string literal
 }
 
 TEST_CASE(NewDirectives_D24_DC_DEFD) {
@@ -598,7 +598,15 @@ TEST_CASE(CustomDirectives) {
         MockFileProvider file_provider;
         TestAssembler assembler(&bus, &file_provider);
         
-        ASSERT_COMPILE_FAILS("assembler.public_add_custom_directive(\"DB\", nullptr)");
+        bool threw = false;
+        std::string message;
+        try {
+            assembler.public_add_custom_directive("DB", nullptr);
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            message = e.what();
+        }
+        CHECK_TEST(threw && message.find("Cannot override built-in directive: DB") != std::string::npos, "Custom directive cannot override built-in");
     }
 }
 
@@ -633,10 +641,10 @@ TEST_CASE(OptionDirective) {
     )", {0xCB, 0x37}, config);
 
     // Disabled: SLL is label, A is unknown mnemonic -> Fail
-    ASSERT_COMPILE_FAILS_WITH_OPTS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS(R"(
         OPTION -UNDOC
         SLL A
-    )", config);
+    )", config, "Unknown mnemonic: A");
 
     // Re-enabled
     ASSERT_CODE_WITH_OPTS(R"(
@@ -673,18 +681,18 @@ TEST_CASE(OptionDirectiveErrors) {
     config.compilation.enable_undocumented = true;
 
     // 1. Invalid parameter
-    ASSERT_COMPILE_FAILS_WITH_OPTS("OPTION INVALID_PARAM", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("OPTION INVALID_PARAM", config, "Invalid parameter for OPTION: INVALID_PARAM");
 
     // 2. POP without matching PUSH
-    ASSERT_COMPILE_FAILS_WITH_OPTS("OPTION POP", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("OPTION POP", config, "OPTION POP without matching PUSH");
 
     // 3. PUSH mixed with other arguments
-    ASSERT_COMPILE_FAILS_WITH_OPTS("OPTION PUSH +Z80N", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("OPTION +Z80N PUSH", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("OPTION PUSH +Z80N", config, "OPTION PUSH/POP cannot be mixed with other arguments.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("OPTION +Z80N PUSH", config, "OPTION PUSH/POP cannot be mixed with other arguments.");
 
     // 4. POP mixed with other arguments
-    ASSERT_COMPILE_FAILS_WITH_OPTS("OPTION POP +Z80N", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("OPTION +Z80N POP", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("OPTION POP +Z80N", config, "OPTION PUSH/POP cannot be mixed with other arguments.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("OPTION +Z80N POP", config, "OPTION PUSH/POP cannot be mixed with other arguments.");
 }
 
 TEST_CASE(OptionDirectiveMultiple) {
@@ -694,10 +702,10 @@ TEST_CASE(OptionDirectiveMultiple) {
 
     // 1. Disable multiple options in one line
     // SLL A should fail if UNDOC is disabled (A is not a mnemonic)
-    ASSERT_COMPILE_FAILS_WITH_OPTS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS(R"(
         OPTION -Z80N -UNDOC
         SLL A
-    )", config);
+    )", config, "Unknown mnemonic: A");
 
     // 2. Enable multiple options in one line
     ASSERT_CODE_WITH_OPTS(R"(
@@ -1182,41 +1190,41 @@ TEST_CASE(MemoryMapPhaseDephase) {
 
 TEST_CASE(DirectiveErrorHandling) {
     // ORG
-    ASSERT_COMPILE_FAILS("ORG");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ORG", "ORG directive requires an address argument.");
     
     // ALIGN
-    ASSERT_COMPILE_FAILS("ALIGN");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ALIGN", "ALIGN directive requires a boundary argument.");
     
     // INCLUDE
-    ASSERT_COMPILE_FAILS("INCLUDE");
-    ASSERT_COMPILE_FAILS("INCLUDE \"file1\", \"file2\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCLUDE", "INCLUDE directive requires exactly one argument.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCLUDE \"file1\", \"file2\"", "INCLUDE directive requires exactly one argument.");
     
     // INCBIN
-    ASSERT_COMPILE_FAILS("INCBIN");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCBIN", "INCBIN directive requires exactly one argument.");
     
     // DS / DEFS
-    ASSERT_COMPILE_FAILS("DS");
-    ASSERT_COMPILE_FAILS("DEFS");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS", "DS requires 1 or 2 operands.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DEFS", "DEFS requires 1 or 2 operands.");
     
     // EQU / SET
-    ASSERT_COMPILE_FAILS("LABEL EQU");
-    ASSERT_COMPILE_FAILS("EQU 10");
-    ASSERT_COMPILE_FAILS("LABEL SET");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LABEL EQU", "Unknown mnemonic: LABEL");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("EQU 10", "Invalid instruction or operands for mnemonic: EQU");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("LABEL SET", "Unknown mnemonic: LABEL");
     
     // PHASE / DEPHASE
-    ASSERT_COMPILE_FAILS("PHASE");
-    ASSERT_COMPILE_FAILS("DEPHASE 100");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("PHASE", "PHASE directive requires an address argument.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DEPHASE 100", "DEPHASE directive does not take any arguments.");
     
     // IF / ENDIF
-    ASSERT_COMPILE_FAILS("IF");
-    ASSERT_COMPILE_FAILS("IF 1\nELSE\nELSE\nENDIF");
-    ASSERT_COMPILE_FAILS("ENDIF");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IF", "IF directive requires an expression.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IF 1\nELSE\nELSE\nENDIF", "Multiple ELSE directives for the same IF");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ENDIF", "ENDIF without IF");
     
     // MACRO
-    ASSERT_COMPILE_FAILS("MACRO");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("MACRO", "Invalid instruction or operands for mnemonic: MACRO");
     
     // PROC / ENDP
-    ASSERT_COMPILE_FAILS("ENDP");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ENDP", "Mismatched ENDP.");
 }
 
 TEST_CASE(DirectivesCoverage) {
@@ -1303,19 +1311,19 @@ TEST_CASE(DirectivesCoverage) {
     )", {1, 2});
     
     // ERROR
-    ASSERT_COMPILE_FAILS("ERROR \"Fail\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ERROR \"Fail\"", "ERROR: Fail");
     
     // ASSERT
-    ASSERT_COMPILE_FAILS("ASSERT 0");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ASSERT 0", "ASSERT failed: 0");
     ASSERT_CODE("ASSERT 1", {});
     
     // EXITM with arguments (Error)
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         M MACRO
             EXITM 1
         ENDM
         M
-    )");
+    )", "EXITM directive expects no parameters.");
 }
 
 TEST_CASE(AssemblerCoverage_Strings) {
@@ -1337,56 +1345,56 @@ TEST_CASE(AssemblerCoverage_NumberOptions) {
     Z80::Assembler<Z80::StandardBus>::Config config;
     
     config.numbers.allow_hex_prefix_0x = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 0x10", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 0x10", config, "Invalid expression or unknown operand: '0x10'");
     
     config.numbers.allow_hex_prefix_dollar = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, $10", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, $10", config, "Invalid expression or unknown operand: '$10'");
     
     config.numbers.allow_hex_suffix_h = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 10h", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 10h", config, "Invalid expression or unknown operand: '10h'");
     
     config.numbers.allow_bin_prefix_percent = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, %10", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, %10", config, "Invalid expression syntax for binary operator.");
     
     config.numbers.allow_bin_suffix_b = false;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("LD A, 10b", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("LD A, 10b", config, "Invalid expression or unknown operand: '10b'");
 }
 
 TEST_CASE(AssemblerCoverage_DirectivesErrors) {
     // INCLUDE
-    ASSERT_COMPILE_FAILS("INCLUDE \"no_quote.asm");
-    ASSERT_COMPILE_FAILS("INCLUDE");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCLUDE \"no_quote.asm", "Malformed INCLUDE directive: filename must be quoted.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCLUDE", "INCLUDE directive requires exactly one argument.");
     
     // OPTIMIZE
-    ASSERT_COMPILE_FAILS("OPTIMIZE POP"); // Empty stack
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("OPTIMIZE POP", "OPTIMIZE POP without matching PUSH"); // Empty stack
     
     // OPTION
-    ASSERT_COMPILE_FAILS("OPTION POP"); // Empty stack
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("OPTION POP", "OPTION POP without matching PUSH"); // Empty stack
     
     // REPT
-    ASSERT_COMPILE_FAILS("REPT -1");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("REPT -1", "REPT count cannot be negative.");
     
     // WHILE infinite loop
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.compilation.max_while_iterations = 5;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("WHILE 1\nENDW", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("WHILE 1\nENDW", config, "WHILE loop exceeded max iterations (5). Possible infinite loop.");
     
     // MACRO
-    ASSERT_COMPILE_FAILS("123INVALID MACRO\nENDM");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("123INVALID MACRO\nENDM", "Invalid macro name: '123INVALID'");
     
     // Data directives
-    ASSERT_COMPILE_FAILS("DB invalid");
-    ASSERT_COMPILE_FAILS("DW invalid");
-    ASSERT_COMPILE_FAILS("DC 123");
-    ASSERT_COMPILE_FAILS("DQ invalid");
-    ASSERT_COMPILE_FAILS("DZ invalid");
-    ASSERT_COMPILE_FAILS("DG 123");
-    ASSERT_COMPILE_FAILS("DH 123");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DW invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DC 123", "Unsupported operand for DC: 123");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DQ invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DZ invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DG 123", "DG directive requires a string literal operand.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DH 123", "DH arguments must be string literals. Found: '123'");
     
     // DS
-    ASSERT_COMPILE_FAILS("DS invalid");
-    ASSERT_COMPILE_FAILS("DS 10, invalid");
-    ASSERT_COMPILE_FAILS("DS 1, 2, 3");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS 10, invalid", "Invalid expression or unknown operand: 'invalid'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS 1, 2, 3", "DS requires 1 or 2 operands.");
 }
 
 TEST_CASE(CompileWithOptionsStruct) {
@@ -1411,21 +1419,21 @@ TEST_CASE(EscapeSequencesHexLower) {
 }
 
 TEST_CASE(IncludeUnquoted) {
-    ASSERT_COMPILE_FAILS("INCLUDE no_quote.asm");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("INCLUDE no_quote.asm", "Malformed INCLUDE directive: filename must be quoted.");
 }
 
 TEST_CASE(IncbinMissingFile) {
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.directives.allow_incbin = true;
-    ASSERT_COMPILE_FAILS_WITH_OPTS("INCBIN \"missing.bin\"", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("INCBIN \"missing.bin\"", config, "Could not open file for INCBIN: missing.bin");
 }
 
 TEST_CASE(DbOutOfRange) {
-    ASSERT_COMPILE_FAILS("DB 256");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB 256", "Unsupported or out-of-range operand for DB: 256");
 }
 
 TEST_CASE(DwOutOfRange) {
-    ASSERT_COMPILE_FAILS("DW 70000");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DW 70000", "Unsupported operand for DW: 70000");
 }
 
 TEST_CASE(D24OutOfRange) {
@@ -1433,10 +1441,10 @@ TEST_CASE(D24OutOfRange) {
 }
 
 TEST_CASE(DzOutOfRange) {
-    ASSERT_COMPILE_FAILS("DZ 300");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DZ 300", "Unsupported operand for DZ: 300");
 }
 
 TEST_CASE(DsInvalidArgs) {
-    ASSERT_COMPILE_FAILS("DS \"abc\"");
-    ASSERT_COMPILE_FAILS("DS 10, \"abc\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS \"abc\"", "DS size must be a number.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DS 10, \"abc\"", "DS fill value must be a number.");
 }

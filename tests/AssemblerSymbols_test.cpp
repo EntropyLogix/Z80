@@ -149,10 +149,10 @@ TEST_CASE(EQUAndSETDirectives) {
     });
 
     // Test redefinition with EQU should fail
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         VALUE EQU 10
         VALUE EQU 20
-    )");
+    )", "Duplicate symbol definition: VALUE");
 }
 
 TEST_CASE(LabelWithColonAndAssignment) {
@@ -203,8 +203,8 @@ TEST_CASE(SETDirective) {
     )", {0x3E, 6});
 
     // Mixing EQU and SET (should fail if EQU is redefined)
-    ASSERT_COMPILE_FAILS("VAL EQU 1\nVAL SET 2");
-    ASSERT_COMPILE_FAILS("VAL SET 1\nVAL EQU 2");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("VAL EQU 1\nVAL SET 2", "Cannot redefine constant symbol: VAL");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("VAL SET 1\nVAL EQU 2", "Duplicate symbol definition: VAL");
 }
 
 TEST_CASE(EqualsAsSetDirective) {
@@ -234,8 +234,8 @@ TEST_CASE(EqualsAsSetDirective) {
     )", {0x3E, 10, 0x06, 15}, config);
 
     // 4. Mixing EQU and '=' (should fail)
-    ASSERT_COMPILE_FAILS_WITH_OPTS("VAL EQU 1\nVAL = 2", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("VAL = 1\nVAL EQU 2", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("VAL EQU 1\nVAL = 2", config, "Cannot redefine constant symbol: VAL");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("VAL = 1\nVAL EQU 2", config, "Duplicate symbol definition: VAL");
 }
 
 TEST_CASE(EqualsAsEquDirective) {
@@ -249,14 +249,14 @@ TEST_CASE(EqualsAsEquDirective) {
     )", {0x3E, 15}, config);
 
     // 2. Redefinition using '=' should fail
-    ASSERT_COMPILE_FAILS_WITH_OPTS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS(R"(
         VALUE = 10
         VALUE = 20
-    )", config);
+    )", config, "Duplicate symbol definition: VALUE");
 
     // 3. Mixing SET and '=' should fail on redefinition
-    ASSERT_COMPILE_FAILS_WITH_OPTS("VALUE SET 5\nVALUE = 10", config);
-    ASSERT_COMPILE_FAILS_WITH_OPTS("VALUE = 10\nVALUE SET 5", config);
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("VALUE SET 5\nVALUE = 10", config, "Duplicate symbol definition: VALUE");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("VALUE = 10\nVALUE SET 5", config, "Cannot redefine constant symbol: VALUE");
 
     // 4. Using '==' (comparison) in an IF directive (true case)
     ASSERT_CODE(R"(
@@ -311,20 +311,20 @@ TEST_CASE(CaseSensitivity) {
         MyConst EQU 123
         LD A, MyConst
     )", {0x3E, 123});
-    ASSERT_COMPILE_FAILS("MyConst EQU 123\nLD A, myconst");
-    ASSERT_COMPILE_FAILS("MyConst EQU 123\nLD A, MYCONST");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("MyConst EQU 123\nLD A, myconst", "Invalid expression or unknown operand: 'myconst'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("MyConst EQU 123\nLD A, MYCONST", "Invalid expression or unknown operand: 'MYCONST'");
 
     // SET
     ASSERT_CODE(R"(
         MyVar SET 55
         LD A, MyVar
     )", {0x3E, 55});
-    ASSERT_COMPILE_FAILS("MyVar SET 55\nLD A, myvar");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("MyVar SET 55\nLD A, myvar", "Invalid expression or unknown operand: 'myvar'");
 
     // Labels
     ASSERT_CODE("MyLabel: NOP\nJP MyLabel", {0x00, 0xC3, 0x00, 0x00});
-    ASSERT_COMPILE_FAILS("MyLabel: NOP\nJP mylabel");
-    ASSERT_COMPILE_FAILS("MyLabel: NOP\nJP MYLABEL");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("MyLabel: NOP\nJP mylabel", "Invalid expression or unknown operand: 'mylabel'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("MyLabel: NOP\nJP MYLABEL", "Invalid expression or unknown operand: 'MYLABEL'");
 }
 
 TEST_CASE(ForwardReferences) {
@@ -345,16 +345,16 @@ TEST_CASE(ForwardReferences) {
 }
 
 TEST_CASE(CyclicDependency) {
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         VAL1 EQU VAL2
         VAL2 EQU VAL1
         LD A, VAL1
-    )");
-    ASSERT_COMPILE_FAILS(R"(
+    )", "Failed to resolve all symbols after 10 passes. Undefined symbol(s): VAL1, VAL2. This may be due to circular dependencies or not enough passes.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         VAL1 EQU VAL2 + 1
         VAL2 EQU VAL1 - 1
         LD A, VAL1
-    )");
+    )", "Failed to resolve all symbols after 10 passes. Undefined symbol(s): VAL1, VAL2. This may be due to circular dependencies or not enough passes.");
 }
 
 TEST_CASE(ComplexForwardReferences) {
@@ -447,10 +447,10 @@ TEST_CASE(LocalLabels) {
     )", {0x3E, 0x01, 0xC3, 0x05, 0x00, 0x3E, 0x02});
 
     // Test 5: Attempt to define a local label without a preceding global label (should fail)
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         .local_orphan:
             NOP
-    )");
+    )", "Local label '.local_orphan' used without a preceding global label.");
 
     // Test 6: Using a local label in an expression (forward reference)
     ASSERT_CODE(R"(
@@ -461,11 +461,11 @@ TEST_CASE(LocalLabels) {
     )", {0x3E, 0x03, 0xAA}); // .data_val is at 0x02. .data_val+1 = 3. Correct.
 
     // Test 7: Redefining a local label within the same scope (should fail)
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         GLOBAL_SCOPE:
             .local: NOP
             .local: NOP
-    )");
+    )", "Duplicate symbol definition: GLOBAL_SCOPE.local");
 
     // Test 8: Jump to a local label from another scope (qualified vs. unqualified)
     ASSERT_CODE(R"(
@@ -529,12 +529,12 @@ TEST_CASE(LocalLabels) {
     )", {0x3E, 1, 0x06, 2});
 
     // Test 14: Using local constant outside its scope (unqualified)
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         SCOPE_A:
             .val EQU 1
         SCOPE_B:
             LD A, .val ; This should resolve to SCOPE_B.val, which is not defined
-    )");
+    )", "Invalid expression or unknown operand: '.val' (resolved to 'SCOPE_B.val')");
 
     // Test 15: Using local constant with qualified name
     ASSERT_CODE(R"(
@@ -545,17 +545,17 @@ TEST_CASE(LocalLabels) {
     )", {0x3E, 128});
 
     // Test 16: Attempt to define local EQU without a global scope
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         .my_const EQU 10
         NOP
-    )");
+    )", "Local label '.my_const' used without a preceding global label.");
 
     // Test 17: Attempt to redefine local EQU with SET
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         SCOPE_A:
             .val EQU 10
             .val SET 20
-    )");
+    )", "Cannot redefine constant symbol: SCOPE_A.val");
 }
 
 TEST_CASE(ForwardReferenceWithSet) {
@@ -706,10 +706,10 @@ TEST_CASE(ProcEndpDirectives) {
     });
 
     // Test 5: Error cases for mismatched directives
-    ASSERT_COMPILE_FAILS("MyProc PROC"); // Missing ENDP
-    ASSERT_COMPILE_FAILS("ENDP"); // ENDP without PROC
-    ASSERT_COMPILE_FAILS("IF 1\nPROC MyProc\nENDIF\nENDP"); // Mismatched ENDP
-    ASSERT_COMPILE_FAILS("PROC MyProc\nIF 1\nENDP\nENDIF"); // Mismatched ENDIF
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("MyProc PROC", "Unterminated PROC block (missing ENDP)."); // Missing ENDP
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ENDP", "Mismatched ENDP."); // ENDP without PROC
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IF 1\nMyProc PROC\nENDIF\nENDP", "Mismatched ENDIF."); // Mismatched ENDIF
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("MyProc PROC\nIF 1\nENDP\nENDIF", "Mismatched ENDP."); // Mismatched ENDP
 
     // Test 6: Procedure label used in expression
     ASSERT_CODE(R"(
@@ -752,11 +752,11 @@ TEST_CASE(ProcEndpNameValidation) {
     )", {0x00});
 
     // 2. Mismatched names (Error)
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         Main PROC
             NOP
         Other ENDP
-    )");
+    )", "ENDP name 'Other' does not match current procedure 'Main'.");
 
     // 3. Nested procedures - Simple names
     ASSERT_CODE(R"(
@@ -815,13 +815,13 @@ TEST_CASE(ProcEndpNameValidation) {
     )", {0x00});
 
     // 7. Mismatched nested
-    ASSERT_COMPILE_FAILS(R"(
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
         Outer PROC
             Inner PROC
                 NOP
             Outer ENDP ; Should be Inner
         Outer ENDP
-    )");
+    )", "ENDP name 'Outer' does not match current procedure 'Inner'.");
 }
 
 TEST_CASE(PhaseVariable) {
@@ -863,7 +863,7 @@ TEST_CASE(AssemblerInternalCoverage) {
 }
 
 TEST_CASE(Align_Invalid_Expression) {
-    ASSERT_COMPILE_FAILS("ALIGN invalid_symbol");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ALIGN invalid_symbol", "Invalid ALIGN expression: invalid_symbol");
 }
 
 TEST_CASE(Phase_Expression_Stable) {
@@ -877,19 +877,19 @@ TEST_CASE(Phase_Expression_Stable) {
 }
 
 TEST_CASE(Org_Invalid_Expression) {
-    ASSERT_COMPILE_FAILS("ORG invalid_symbol");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ORG invalid_symbol", "Invalid ORG expression: invalid_symbol");
 }
 
 TEST_CASE(Phase_Invalid_Expression) {
-    ASSERT_COMPILE_FAILS("PHASE invalid_symbol");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("PHASE invalid_symbol", "Invalid PHASE expression: invalid_symbol");
 }
 
 TEST_CASE(LocalInvalidName) {
-    ASSERT_COMPILE_FAILS(R"(
-        PROC Test
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
+        Test PROC
         LOCAL 123
         ENDP
-    )");
+    )", "Invalid symbol name in LOCAL directive: '123'");
 }
 
 TEST_CASE(AssemblerOrder_LineParserPrecedence) {

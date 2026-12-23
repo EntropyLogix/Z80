@@ -646,5 +646,5 @@ TEST_CASE(OptimizationOptionsSpeed) {
 }
 
 TEST_CASE(OptimizeInvalidParam) {
-    ASSERT_COMPILE_FAILS("OPTIMIZE INVALID");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("OPTIMIZE INVALID", "Invalid parameter: INVALID");
 }

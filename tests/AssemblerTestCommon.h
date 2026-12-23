@@ -281,35 +281,6 @@ inline void ASSERT_BLOCKS(const std::string& asm_code, const std::map<uint16_t, 
     tests_passed++;
 }
 
-inline void ASSERT_COMPILE_FAILS_WITH_OPTS(const std::string& asm_code, const Z80::Assembler<Z80::StandardBus>::Config& config) {
-    Z80::StandardBus bus;
-    MockFileProvider file_provider;
-    file_provider.add_source("main.asm", asm_code);
-    Z80::Assembler<Z80::StandardBus> assembler(&bus, &file_provider, config);    
-    bool success = true;
-    try {
-        success = assembler.compile("main.asm", 0x0000);
-    } catch (const std::runtime_error&) {
-        success = false;
-    }
-    if (success) {
-        std::cerr << "Failing code:\n---\n" << asm_code << "\n---\n";
-        std::cerr << "Assertion failed: Compilation succeeded for '" << asm_code << "' but was expected to fail.\n";
-        tests_failed++;
-    } else {
-        tests_passed++;
-    }
-}
-
-inline void ASSERT_COMPILE_FAILS(const std::string& asm_code) {
-    Z80::StandardBus bus;
-    MockFileProvider file_provider;
-    file_provider.add_source("main.asm", asm_code);
-    Z80::Assembler<Z80::StandardBus>::Config config;
-    // Use the unified logic from ASSERT_COMPILE_FAILS_WITH_OPTS
-    ASSERT_COMPILE_FAILS_WITH_OPTS(asm_code, config);
-}
-
 inline void CHECK_TEST(bool condition, const std::string& name) {
     if (condition)
         tests_passed++;
