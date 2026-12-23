@@ -5880,6 +5880,85 @@ TEST_CASE(Z80Asm_ErrorExitCodes) {
     cleanup();
 }
 
+TEST_CASE(MacroParameterReservedWordCaseInsensitive) {
+    ASSERT_CODE(R"(
+        M MACRO a
+            ld a,{a}
+        ENDM
+        M 5
+    )", {0x3E, 0x05});
+}
+
+TEST_CASE(MacroNestingDepthBoundary) {
+    Z80::Assembler<Z80::StandardBus>::Config config;
+    config.compilation.max_macro_depth = 2;
+    MockFileProvider file_provider;
+    file_provider.add_source("main.asm", "INNER MACRO\nDB 1\nENDM\nOUTER MACRO\nINNER\nENDM\nOUTER\n");
+    Z80::StandardBus bus_in_limit;
+    Z80::Assembler<Z80::StandardBus> assembler_in_limit(&bus_in_limit, &file_provider, config);
+    bool success = true;
+    try {
+        assembler_in_limit.compile("main.asm");
+    } catch (const std::runtime_error&) {
+        success = false;
+    }
+    CHECK_TEST(success, "macro nesting at the configured limit compiles");
+
+    file_provider.add_source("main.asm", "INNER MACRO\nDB 1\nENDM\nMIDDLE MACRO\nINNER\nENDM\nOUTER MACRO\nMIDDLE\nENDM\nOUTER\n");
+    Z80::StandardBus bus_above_limit;
+    Z80::Assembler<Z80::StandardBus> assembler_above_limit(&bus_above_limit, &file_provider, config);
+    bool failed = false;
+    std::string message;
+    try {
+        assembler_above_limit.compile("main.asm");
+    } catch (const std::runtime_error& e) {
+        failed = true;
+        message = e.what();
+    }
+    CHECK_TEST(failed && message.find("depth") != std::string::npos && message.find("'INNER'") != std::string::npos,
+               "macro nesting one level above the configured limit fails with the macro name");
+}
+
+TEST_CASE(Z80Asm_FlushErrors) {
+    if (!std::filesystem::exists("/dev/full"))
+        return;
+    std::string base_name = "test_z80asm_flush_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    std::string asm_filename = base_name + ".asm";
+    std::vector<std::string> suffixes = { ".bin", ".map", ".lst" };
+    std::vector<std::string> labels = { "bin", "map", "listing" };
+    std::vector<std::string> args_str = { "Z80Asm", asm_filename };
+    std::vector<char*> argv;
+    for (auto& s : args_str) argv.push_back(const_cast<char*>(s.data()));
+    auto run_captured = [&](std::string& err_out) {
+        std::stringstream out, err;
+        std::streambuf* old_out = std::cout.rdbuf(out.rdbuf());
+        std::streambuf* old_err = std::cerr.rdbuf(err.rdbuf());
+        int result = run_z80asm(argv.size(), argv.data());
+        std::cout.rdbuf(old_out);
+        std::cerr.rdbuf(old_err);
+        err_out = err.str();
+        return result;
+    };
+    auto cleanup = [&]() {
+        std::error_code ec;
+        std::filesystem::remove(asm_filename, ec);
+        for (const auto& suffix : suffixes)
+            std::filesystem::remove(base_name + suffix, ec);
+    };
+    for (size_t i = 0; i < suffixes.size(); ++i) {
+        cleanup();
+        {
+            std::ofstream f(asm_filename);
+            f << "LABEL: NOP\n";
+        }
+        std::filesystem::create_symlink("/dev/full", base_name + suffixes[i]);
+        std::string err;
+        int rc = run_captured(err);
+        CHECK_TEST(rc != 0 && !err.empty(), "Z80Asm returns non-zero with a message on " + labels[i] + " flush error");
+    }
+    cleanup();
+}
+
 TEST_CASE(Z80Asm_Utils) {
     // Test format_hex
     if (format_hex(0x1A, 2) != "0x1A") {

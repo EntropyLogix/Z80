@@ -80,6 +80,12 @@ private:
     std::vector<std::filesystem::path> m_current_path_stack;
 };
 
+inline void close_output_file(std::ofstream& file, const std::string& error_message, const std::string& file_path) {
+    file.close();
+    if (!file)
+        throw std::runtime_error(error_message + ": " + file_path);
+}
+
 inline void write_map_file(const std::string& file_path, const std::map<std::string, Z80::Assembler<Z80::StandardBus>::SymbolInfo>& symbols) {
     std::ofstream file(file_path);
     if (!file)
@@ -96,8 +102,7 @@ inline void write_map_file(const std::string& file_path, const std::map<std::str
              << "; " << (symbol.second.label ? "label" : "equ")
              << std::endl;
     }
-    if (!file)
-        throw std::runtime_error("Cannot write map file: " + file_path);
+    close_output_file(file, "Cannot write map file", file_path);
 }
 
 inline void write_bin_file(const std::string& file_path, const Z80::StandardBus& bus, const std::vector<Z80::Assembler<Z80::StandardBus>::BlockInfo>& blocks) {
@@ -122,8 +127,7 @@ inline void write_bin_file(const std::string& file_path, const Z80::StandardBus&
     if (!file)
         throw std::runtime_error("Cannot open bin file for writing: " + file_path);
     file.write(reinterpret_cast<const char*>(image.data()), image.size());
-    if (!file)
-        throw std::runtime_error("Cannot write bin file: " + file_path);
+    close_output_file(file, "Cannot write bin file", file_path);
 }
 
 inline std::string format_bytes_str(const std::vector<uint8_t>& bytes, bool hex) {
@@ -229,8 +233,7 @@ inline void write_lst_file(const std::string& file_path, const std::vector<Z80::
             current_addr += chunk_size;
         }
     }
-    if (!file)
-        throw std::runtime_error("Cannot write listing file: " + file_path);
+    close_output_file(file, "Cannot write listing file", file_path);
 }
 
 inline int run_z80asm(int argc, char* argv[]) {
