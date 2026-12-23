@@ -29,6 +29,11 @@
 #include <regex>
 #include <cctype>
 #include <functional>
+#include <cstdlib>
+#include <thread>
+#include <mutex>
+#include <atomic>
+#include <algorithm>
 
 #define Z80ASM_TEST_BUILD
 #include "../tools/Z80Asm.cpp"
@@ -336,89 +341,177 @@ std::string to_binary_string(T n) {
     return binary.empty() ? "0" : binary;
 }
 
-inline void TEST_IMMEDIATE_8BIT(const std::string& instruction_format, const std::vector<uint8_t>& opcode_prefix) {
-    auto test_value = [&](int value) {
-        std::vector<std::string> formats;
-        // Decimal
-        formats.push_back(std::to_string(value));
-        // Hex
-        std::stringstream ss_hex;
-        if (value < 0) ss_hex << "-";
-        ss_hex << "0x" << std::hex << (value < 0 ? -value : value);
-        formats.push_back(ss_hex.str());
-        // Binary
-        std::string bin_str = "0b" + to_binary_string(value < 0 ? -value : value);
-        if (value < 0) bin_str.insert(0, "-");
-        formats.push_back(bin_str);
+struct ImmediateTestFormatter {
+    template <typename T>
+    static std::string hex(T value) {
+        unsigned long magnitude = value < 0 ? static_cast<unsigned long>(-static_cast<long>(value)) : static_cast<unsigned long>(value);
+        char digits[32];
+        int length = 0;
+        do {
+            int digit = static_cast<int>(magnitude % 16);
+            digits[length++] = static_cast<char>(digit < 10 ? '0' + digit : 'a' + digit - 10);
+            magnitude /= 16;
+        } while (magnitude != 0);
+        std::string result;
+        if (value < 0) result.push_back('-');
+        result += "0x";
+        while (length > 0) result.push_back(digits[--length]);
+        return result;
+    }
 
-        for (const auto& value_str : formats) {
-            std::string code = instruction_format;
-            size_t pos = code.find("{}");
-            if (pos != std::string::npos) {
-                code.replace(pos, 2, value_str);
-            }
-            std::vector<uint8_t> expected_bytes = opcode_prefix;
-            expected_bytes.push_back(static_cast<uint8_t>(value));
-            ASSERT_CODE(code, expected_bytes);
+    template <typename T>
+    static std::vector<std::string> formats(T value) {
+        std::string decimal = std::to_string(value);
+        std::string hexadecimal = hex(value);
+        std::string binary = "0b" + to_binary_string(value < 0 ? -value : value);
+        if (value < 0) binary.insert(0, "-");
+        return {decimal, hexadecimal, binary};
+    }
+};
+
+inline bool compiled_code_matches(const std::string& asm_code, const std::vector<uint8_t>& expected_bytes) {
+    Z80::StandardBus bus;
+    MockFileProvider file_provider;
+    file_provider.add_source("main.asm", asm_code);
+    Z80::Assembler<Z80::StandardBus> assembler(&bus, &file_provider);
+    try {
+        assembler.compile("main.asm", 0x0000);
+    } catch (const std::runtime_error&) {
+        return false;
+    }
+    auto blocks = assembler.get_blocks();
+    size_t compiled_size = 0;
+    if (!blocks.empty()) {
+        uint16_t next_addr = blocks[0].start_address;
+        for (const auto& block : blocks) {
+            if (block.start_address != next_addr) break;
+            compiled_size += block.size;
+            next_addr += block.size;
         }
-    };
-
-    for (int i = 0; i <= 255; ++i) {
-        test_value(i);
     }
-    for (int i = -128; i < 0; ++i) {
-        test_value(i);
+    if (compiled_size != expected_bytes.size()) return false;
+    uint16_t start_address = blocks.empty() ? 0x0000 : blocks[0].start_address;
+    for (size_t i = 0; i < expected_bytes.size(); ++i) {
+        if (bus.peek(start_address + i) != expected_bytes[i]) return false;
     }
+    return true;
 }
 
-inline void TEST_IMMEDIATE_16BIT(const std::string& instruction_format, const std::vector<uint8_t>& opcode_prefix) {
-    // WARNING: This is a very long-running test, iterating through all 65536 values.
-    auto test_value = [&](long value) {
-        std::vector<std::string> formats;
-        formats.push_back(std::to_string(value));
-        std::stringstream ss_hex;
-        if (value < 0) ss_hex << "-";
-        ss_hex << "0x" << std::hex << (value < 0 ? -value : value);
-        formats.push_back(ss_hex.str());
-        std::string bin_str = "0b" + to_binary_string(value < 0 ? -value : value);
-        if (value < 0) bin_str.insert(0, "-");
-        formats.push_back(bin_str);
+class ImmediateBatch {
+public:
+    explicit ImmediateBatch(size_t limit) : m_limit(limit) {
+        m_code.reserve(limit * 32);
+        m_expected.reserve(limit * 4);
+    }
 
-        for (const auto& value_str : formats) {
+    void add(const std::string& code, const std::vector<uint8_t>& bytes) {
+        m_code += code;
+        m_code += '\n';
+        m_expected.insert(m_expected.end(), bytes.begin(), bytes.end());
+        ++m_count;
+        if (m_count >= m_limit) flush();
+    }
+
+    void flush() {
+        if (m_count == 0) return;
+        if (compiled_code_matches(m_code, m_expected))
+            tests_passed += static_cast<int>(m_count);
+        else
+            ASSERT_CODE(m_code, m_expected);
+        m_code.clear();
+        m_expected.clear();
+        m_count = 0;
+    }
+
+private:
+    size_t m_limit;
+    size_t m_count = 0;
+    std::string m_code;
+    std::vector<uint8_t> m_expected;
+};
+
+inline void TEST_IMMEDIATE_8BIT(const std::string& instruction_format, const std::vector<uint8_t>& opcode_prefix) {
+    ImmediateBatch batch(8192);
+    auto test_value = [&](int value) {
+        for (const auto& value_str : ImmediateTestFormatter::formats(value)) {
             std::string code = instruction_format;
             size_t pos = code.find("{}");
             if (pos != std::string::npos) code.replace(pos, 2, value_str);
             std::vector<uint8_t> expected_bytes = opcode_prefix;
-            expected_bytes.push_back(static_cast<uint8_t>(value & 0xFF));
-            expected_bytes.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
-            ASSERT_CODE(code, expected_bytes);
+            expected_bytes.push_back(static_cast<uint8_t>(value));
+            batch.add(code, expected_bytes);
         }
     };
-    for (long i = 0; i <= 65535; ++i) {
-        test_value(i);
+    for (int i = 0; i <= 255; ++i) test_value(i);
+    for (int i = -128; i < 0; ++i) test_value(i);
+    batch.flush();
+}
+
+inline void TEST_IMMEDIATE_16BIT(const std::string& instruction_format, const std::vector<uint8_t>& opcode_prefix) {
+    constexpr long total_values = 65536 + 32768;
+    unsigned thread_count = std::max(1u, std::min<unsigned>(8u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> workers;
+    workers.reserve(thread_count);
+    std::mutex failure_mutex;
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> failures;
+    std::atomic<int> passed_total{0};
+    for (unsigned thread_index = 0; thread_index < thread_count; ++thread_index) {
+        long begin = total_values * static_cast<long>(thread_index) / static_cast<long>(thread_count);
+        long end = total_values * static_cast<long>(thread_index + 1) / static_cast<long>(thread_count);
+        workers.emplace_back([&, begin, end]() {
+            std::string code;
+            std::vector<uint8_t> expected;
+            code.reserve(4096 * 32);
+            expected.reserve(4096 * 4);
+            size_t count = 0;
+            int local_passed = 0;
+            auto flush = [&]() {
+                if (count == 0) return;
+                if (compiled_code_matches(code, expected)) {
+                    local_passed += static_cast<int>(count);
+                } else {
+                    std::lock_guard<std::mutex> lock(failure_mutex);
+                    failures.emplace_back(code, expected);
+                }
+                code.clear();
+                expected.clear();
+                count = 0;
+            };
+            for (long index = begin; index < end; ++index) {
+                long value = index <= 65535 ? index : index - total_values;
+                for (const auto& value_str : ImmediateTestFormatter::formats(value)) {
+                    std::string line = instruction_format;
+                    size_t pos = line.find("{}");
+                    if (pos != std::string::npos) line.replace(pos, 2, value_str);
+                    code += line;
+                    code += '\n';
+                    expected.insert(expected.end(), opcode_prefix.begin(), opcode_prefix.end());
+                    expected.push_back(static_cast<uint8_t>(value & 0xFF));
+                    expected.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+                    ++count;
+                    if (count >= 4096) flush();
+                }
+            }
+            flush();
+            passed_total.fetch_add(local_passed, std::memory_order_relaxed);
+        });
     }
-    for (long i = -32768; i < 0; ++i) {
-        test_value(i);
-    }
+    for (auto& worker : workers) worker.join();
+    tests_passed += passed_total.load(std::memory_order_relaxed);
+    for (auto& failure : failures)
+        ASSERT_CODE(failure.first, failure.second);
 }
 
 inline void TEST_INDEXED_IMMEDIATE_8BIT(const std::string& instruction_format, uint8_t prefix, uint8_t opcode, bool full_test = false) {
+    ImmediateBatch batch(8192);
     auto test_displacement = [&](int d) {
+        std::vector<std::string> d_formats;
+        d_formats.push_back((d >= 0 ? "+" : "") + std::to_string(d));
+        std::string hex_displacement = ImmediateTestFormatter::hex(d);
+        if (d >= 0) hex_displacement.insert(0, "+");
+        d_formats.push_back(hex_displacement);
         auto test_value_n = [&](int n) {
-            std::vector<std::string> d_formats;
-            d_formats.push_back((d >= 0 ? "+" : "") + std::to_string(d));
-            
-            std::stringstream ss_hex_d;
-            ss_hex_d << (d >= 0 ? "+" : "-") << "0x" << std::hex << (d < 0 ? -d : d);
-            d_formats.push_back(ss_hex_d.str());
-
-            std::vector<std::string> n_formats;
-            n_formats.push_back(std::to_string(n));
-            std::stringstream ss_hex_n;
-            ss_hex_n << "0x" << std::hex << n;
-            n_formats.push_back(ss_hex_n.str());
-            n_formats.push_back("0b" + to_binary_string(static_cast<uint8_t>(n)));
-
+            std::vector<std::string> n_formats = ImmediateTestFormatter::formats(n);
             for (const auto& d_str : d_formats) {
                 for (const auto& n_str : n_formats) {
                     std::string code = instruction_format;
@@ -426,35 +519,24 @@ inline void TEST_INDEXED_IMMEDIATE_8BIT(const std::string& instruction_format, u
                     if (pos_d != std::string::npos) code.replace(pos_d, 3, d_str);
                     size_t pos_n = code.find("{n}");
                     if (pos_n != std::string::npos) code.replace(pos_n, 3, n_str);
-                    
                     std::vector<uint8_t> expected_bytes;
                     if (prefix) expected_bytes.push_back(prefix);
                     expected_bytes.push_back(opcode);
                     expected_bytes.push_back(static_cast<uint8_t>(d));
                     expected_bytes.push_back(static_cast<uint8_t>(n));
-                    ASSERT_CODE(code, expected_bytes);
+                    batch.add(code, expected_bytes);
                 }
             }
         };
-
-        // Test all 256 possible values for the immediate operand 'n'
-        for (int i = 0; i <= 255; ++i) {
-            test_value_n(i);
-        }
+        for (int i = 0; i <= 255; ++i) test_value_n(i);
     };
-
     if (full_test) {
-        // Test all 256 possible displacement values. This is slow.
-        for (int d = -128; d <= 127; ++d) {
-            test_displacement(d);
-        }
+        for (int d = -128; d <= 127; ++d) test_displacement(d);
     } else {
-        // Test a few representative displacement values for a quick check.
         int representative_displacements[] = {0, 1, -1, 10, -20, 127, -128};
-        for (int d : representative_displacements) {
-            test_displacement(d);
-        }
+        for (int d : representative_displacements) test_displacement(d);
     }
+    batch.flush();
 }
 
 class TestAssembler : public Z80::Assembler<Z80::StandardBus> {

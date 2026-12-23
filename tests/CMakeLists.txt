@@ -32,6 +32,8 @@ add_executable(BusCycle_test BusCycle_test.cpp)
 add_test(NAME BusCycle_test COMMAND BusCycle_test)
 
 set_source_files_properties(../tools/Z80Asm.cpp PROPERTIES COMPILE_DEFINITIONS Z80ASM_TEST_BUILD)
+find_package(Threads REQUIRED)
+
 add_executable(Assembler_test
     Assembler_test.cpp
     AssemblerInstructions_test.cpp
@@ -43,6 +45,7 @@ add_executable(Assembler_test
     Z80Asm_test.cpp
     ../tools/Z80Asm.cpp
 )
+target_link_libraries(Assembler_test PRIVATE Threads::Threads)
 add_test(NAME Assembler_test COMMAND Assembler_test)
 
 add_executable(Decoder_test Decoder_test.cpp)
