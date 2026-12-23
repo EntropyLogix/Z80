@@ -1043,6 +1043,7 @@ protected:
         IFileProvider* source_provider = nullptr;
         IPhasePolicy* current_phase = nullptr;
         int phase_index = 0;
+        bool forbid_memory_access = false;
         struct Address {
             uint16_t start = 0;
             uint16_t current_logical = 0;
@@ -1995,6 +1996,8 @@ protected:
             return Value{Value::Type::STRING, Immediate(0), s};
         }
         static Value func_mem(Context& context, const std::vector<Value>& args) {
+            if (context.forbid_memory_access)
+                context.assembler.report_error("Memory access MEM() is not allowed in EQU or SET.");
             uint16_t addr = (uint16_t)(get_numeric_value(context, args[0], "MEM").asInt());
             return Value{Value::Type::IMMEDIATE, (int64_t)context.memory->peek(addr)};
         }
@@ -2505,6 +2508,8 @@ protected:
                     if (token.s_val == "{}") {
                         if (val_stack.empty())
                             m_policy.context().assembler.report_error("Invalid memory access expression {}.");
+                        if (m_policy.context().forbid_memory_access)
+                            m_policy.context().assembler.report_error("Memory access {address} is not allowed in EQU or SET.");
                         Value addr_val = val_stack.back();
                         val_stack.pop_back();
                         val_stack.push_back({Value::Type::IMMEDIATE, (int64_t)m_policy.context().memory->peek((uint16_t)addr_val.n_val.asInt())});
@@ -3501,6 +3506,12 @@ protected:
     private:
         void on_const(const std::string& label, const std::string& value, bool redefinable) {
             int64_t num_val = 0;
+            struct ForbidMemoryAccess {
+                bool& flag;
+                bool previous;
+                explicit ForbidMemoryAccess(bool& flag) : flag(flag), previous(flag) { flag = true; }
+                ~ForbidMemoryAccess() { flag = previous; }
+            } guard(this->m_context.forbid_memory_access);
             Expressions expression(*this);
             bool evaluated = expression.evaluate(value, num_val);
             update_symbol(label, num_val, !evaluated, redefinable, false);
@@ -3595,6 +3606,7 @@ protected:
         }
         virtual void on_label_definition(const std::string& label) override {
             BasePolicy::on_label_definition(label);
+            verify_label_address(label);
             update_symbol_index(label);
         };
         virtual void on_equ_directive(const std::string& label, const std::string& value) override {
@@ -3684,6 +3696,22 @@ protected:
         }
     private:
         std::vector<uint8_t>* m_memory_map = nullptr;
+        void verify_label_address(const std::string& label) {
+            std::string actual_name = this->get_absolute_symbol_name(label);
+            auto it = this->m_context.results.symbols_table.find(actual_name);
+            if (it == this->m_context.results.symbols_table.end() || !it->second.label)
+                return;
+            int64_t expected = it->second.value;
+            int64_t actual = this->m_context.address.current_logical;
+            if (expected != actual) {
+                std::stringstream message;
+                message << "Label '" << actual_name << "' address mismatch: symbol table 0x"
+                        << std::hex << std::setw(4) << std::setfill('0') << (expected & 0xFFFF)
+                        << ", assembly pass 0x"
+                        << std::setw(4) << std::setfill('0') << (actual & 0xFFFF) << ".";
+                this->m_context.assembler.report_error(message.str());
+            }
+        }
         void update_symbol_index(const std::string& label) {
             std::string actual_name = this->get_absolute_symbol_name(label);
             auto it = this->m_context.symbols.map.find(actual_name);
@@ -5519,6 +5547,8 @@ protected:
              if (m_policy.context().macros.in_definition) {
                  auto is_macro_end = [](const std::string& s) { return s == "ENDM" || s == "MEND"; };
                  if (m_tokens.count() > 0) {
+                     if (m_tokens[0].upper() == "INCLUDE")
+                         m_policy.context().assembler.report_error("INCLUDE directive is not allowed inside a macro body.");
                      if (is_macro_end(m_tokens[0].upper())) {
                          m_policy.context().macros.in_definition = false;
                          return true; 
@@ -5531,12 +5561,14 @@ protected:
              }
              if (m_tokens.count() >= 2 && m_tokens[1].upper() == "MACRO") {
                  if (m_policy.context().assembler.m_config.directives.allow_macros) {
+                     if (!is_in_active_block())
+                         m_policy.context().assembler.report_error("Macro definition in an inactive conditional branch is not allowed.");
                      m_policy.context().macros.in_definition = true;
                      return true;
                  }
              }
              return false;
-        }
+         }
         size_t protected_key_word_index() const {
             if (m_tokens.count() == 0)
                 return std::string::npos;
@@ -6045,6 +6077,8 @@ protected:
             const auto& directive_token = m_tokens[0];
             const std::string& directive_upper = directive_token.upper();
             if (m_policy.context().assembler.m_config.directives.allow_includes && directive_upper == "INCLUDE") {
+                if (!m_policy.context().macros.stack.empty())
+                    m_policy.context().assembler.report_error("INCLUDE directive is not allowed inside a macro body.");
                 return true;
             }
             if (m_policy.context().assembler.m_config.directives.allow_org && directive_upper == "ORG") {

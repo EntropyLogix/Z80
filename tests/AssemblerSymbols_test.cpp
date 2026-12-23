@@ -1282,3 +1282,76 @@ TEST_CASE(PhaseWithMacroLabel) {
         DEPHASE
     )", {0x00, 0xC3, 0x00, 0x80});
 }
+
+
+TEST_CASE(LabelAddressCheckReportsMemoryConditionMismatch) {
+    const std::string program = R"(
+        ORG 0x100
+        DB 0x55
+        IF MEM(0x100) == 0x55
+            DB 0xAA
+        ENDIF
+        TARGET: DB 0xBB
+            DW TARGET
+    )";
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(program, "Label 'TARGET' address mismatch: symbol table 0x0101, assembly pass 0x0102.");
+    const std::string brace_program = R"(
+        ORG 0x100
+        DB 0x55
+        IF {0x100} == 0x55
+            DB 0xAA
+        ENDIF
+        TARGET: DB 0xBB
+            DW TARGET
+    )";
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(brace_program, "Label 'TARGET' address mismatch: symbol table 0x0101, assembly pass 0x0102.");
+}
+
+TEST_CASE(LabelAddressCheckReportsPhaseAndPassConditionMismatch) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
+        IF $PHASE == 1
+            DB 0xAA
+        ENDIF
+        TARGET: DB 0xBB
+            DW TARGET
+    )", "Label 'TARGET' address mismatch: symbol table 0x0001, assembly pass 0x0000.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
+        IF $PASS == 1
+            DB 0xAA
+        ENDIF
+        TARGET: DB 0xBB
+            DW TARGET
+    )", "Label 'TARGET' address mismatch: symbol table 0x0000, assembly pass 0x0001.");
+}
+
+TEST_CASE(MemoryAccessRejectedInEquAndSet) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ORG 0x100\nDB 0x55\nV EQU MEM(0x100)\nDB V", "Memory access MEM() is not allowed in EQU or SET.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ORG 0x100\nDB 0x55\nV EQU {0x100}\nDB V", "Memory access {address} is not allowed in EQU or SET.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ORG 0x100\nDB 0x55\nV SET MEM(0x100)\nDB V", "Memory access MEM() is not allowed in EQU or SET.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("ORG 0x100\nDB 0x55\nV SET {0x100}\nDB V", "Memory access {address} is not allowed in EQU or SET.");
+    ASSERT_CODE("ORG 0x100\nDB 0x55\nDB MEM(0x100)\nLD A, MEM(0x100)\nLD B, {0x100}", {0x55, 0x55, 0x3E, 0x55, 0x06, 0x55});
+}
+
+TEST_CASE(LabelAddressCheckAllowsStablePrograms) {
+    ASSERT_CODE("ORG 0x100\nOPTIMIZE +BRANCH_SHORT\nJP TARGET\nTARGET: NOP", {0x18, 0x00, 0x00});
+    ASSERT_CODE(R"(
+        ORG 0x100
+        PHASE 0x8000
+    PHASE_TARGET:
+        NOP
+        JP PHASE_TARGET
+        DEPHASE
+    AFTER:
+        NOP
+    )", {0x00, 0xC3, 0x00, 0x80, 0x00});
+    ASSERT_CODE(R"(
+        Main PROC
+        LOCAL Loop
+    Loop:
+        DJNZ Loop
+        ENDP
+        JP Main.Loop
+    )", {0x10, 0xFE, 0xC3, 0x00, 0x00});
+    ASSERT_CODE("JP TARGET\nLD A, VALUE\nVALUE EQU 7\nTARGET: NOP", {0xC3, 0x05, 0x00, 0x3E, 0x07, 0x00});
+    ASSERT_CODE("ORG 0x100\nCONST EQU 0x12\nVAR SET 0x34\nDB CONST\nDW VAR", {0x12, 0x34, 0x00});
+}

@@ -1175,3 +1175,15 @@ TEST_CASE(MacroErrorIncludesContext) {
 TEST_CASE(ReptErrorIncludesContext) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("REPT 2\nDB invalid\nENDR", "(in REPT block, iteration 1)");
 }
+
+
+TEST_CASE(MacroIncludeDirectiveError) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("M MACRO\nNOP\nINCLUDE \"part.asm\"\nENDM\nM", "INCLUDE directive is not allowed inside a macro body.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DEFINE INCX INCLUDE\nM MACRO\nINCX \"part.asm\"\nENDM\nM", "INCLUDE directive is not allowed inside a macro body.");
+}
+
+TEST_CASE(MacroDefinitionRespectsConditionalBranch) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IF 0\nM MACRO\nDB 0x11\nENDM\nENDIF\nM\nDB 0x22", "Macro definition in an inactive conditional branch is not allowed.");
+    ASSERT_CODE("IF 1\nM MACRO\nDB 0x11\nENDM\nENDIF\nM\nDB 0x22", {0x11, 0x22});
+    ASSERT_CODE("IF 0\nDB 0x11\nELSE\nM MACRO\nDB 0x22\nENDM\nENDIF\nM", {0x22});
+}
