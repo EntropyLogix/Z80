@@ -535,9 +535,11 @@ public:
         }
     };
     struct SymbolInfo {
+        using ExtraValue = std::variant<std::monostate, double, std::string>;
         std::string name;
         int64_t value;
         bool label;
+        ExtraValue extra;
     };
     struct BlockInfo {
         uint16_t start_address;
@@ -905,6 +907,28 @@ protected:
                 out_value = is_negative ? (int64_t)(0u - u_val) : (int64_t)(u_val);
             return success;
         }
+        static bool is_decimal_fraction(const std::string& s, double& out_value) {
+            size_t i = 0;
+            if (i < s.size() && s[i] == '-')
+                ++i;
+            size_t integer_start = i;
+            while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])))
+                ++i;
+            if (i == integer_start || i >= s.size() || s[i] != '.')
+                return false;
+            ++i;
+            size_t fraction_start = i;
+            while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])))
+                ++i;
+            if (i == fraction_start || i != s.size())
+                return false;
+            double parsed = 0.0;
+            auto result = std::from_chars(s.data(), s.data() + s.size(), parsed);
+            if (result.ec != std::errc() || result.ptr != s.data() + s.size())
+                return false;
+            out_value = parsed;
+            return true;
+        }
         class Tokens {
             public:
                 class Token {
@@ -1032,6 +1056,7 @@ protected:
                 std::vector<Token> m_tokens;
             };
     };
+    struct TypedValue;
     struct Context {
         Context(Assembler<TMemory>& assembler) : assembler(assembler) {}
 
@@ -1053,7 +1078,7 @@ protected:
             struct Symbol {
                 bool redefinable;
                 int index;
-                std::vector<int64_t> value;
+                std::vector<TypedValue> value;
                 std::vector<bool> undefined;
                 bool used;
                 bool label;
@@ -1586,6 +1611,29 @@ protected:
             return os;
         }
     };
+    struct TypedValue {
+        Immediate value;
+        std::string text;
+        bool isText = false;
+
+        static TypedValue from_string(const std::string& text_value) {
+            return TypedValue{Immediate(0), text_value, true};
+        }
+        bool operator==(const TypedValue& other) const {
+            if (isText != other.isText)
+                return false;
+            if (isText)
+                return text == other.text;
+            if (value.isInt() != other.value.isInt())
+                return false;
+            if (value.isInt())
+                return value.asInt() == other.value.asInt();
+            double floating = value.asDouble();
+            double other_floating = other.value.asDouble();
+            return floating == other_floating || (std::isnan(floating) && std::isnan(other_floating));
+        }
+        bool operator!=(const TypedValue& other) const { return !(*this == other); }
+    };
     class Expressions {
     public:
         struct Value {
@@ -1825,15 +1873,23 @@ protected:
             return Value{Value::Type::IMMEDIATE, get_numeric_value(ctx, args[0], ">>") >> get_numeric_value(ctx, args[1], ">>")};
         }
         static Value op_gt(Context& ctx, const std::vector<Value>& args) { 
+            if (args[0].type == Value::Type::STRING && args[1].type == Value::Type::STRING && args[0].s_val.length() > 1 && args[1].s_val.length() > 1)
+                return Value{Value::Type::IMMEDIATE, args[0].s_val > args[1].s_val};
             return Value{Value::Type::IMMEDIATE, get_numeric_value(ctx, args[0], ">") > get_numeric_value(ctx, args[1], ">")}; 
         }
         static Value op_lt(Context& ctx, const std::vector<Value>& args) { 
+            if (args[0].type == Value::Type::STRING && args[1].type == Value::Type::STRING && args[0].s_val.length() > 1 && args[1].s_val.length() > 1)
+                return Value{Value::Type::IMMEDIATE, args[0].s_val < args[1].s_val};
             return Value{Value::Type::IMMEDIATE, get_numeric_value(ctx, args[0], "<") < get_numeric_value(ctx, args[1], "<")}; 
         }
         static Value op_ge(Context& ctx, const std::vector<Value>& args) { 
+            if (args[0].type == Value::Type::STRING && args[1].type == Value::Type::STRING && args[0].s_val.length() > 1 && args[1].s_val.length() > 1)
+                return Value{Value::Type::IMMEDIATE, args[0].s_val >= args[1].s_val};
             return Value{Value::Type::IMMEDIATE, get_numeric_value(ctx, args[0], ">=") >= get_numeric_value(ctx, args[1], ">=")}; 
         }
         static Value op_le(Context& ctx, const std::vector<Value>& args) { 
+            if (args[0].type == Value::Type::STRING && args[1].type == Value::Type::STRING && args[0].s_val.length() > 1 && args[1].s_val.length() > 1)
+                return Value{Value::Type::IMMEDIATE, args[0].s_val <= args[1].s_val};
             return Value{Value::Type::IMMEDIATE, get_numeric_value(ctx, args[0], "<=") <= get_numeric_value(ctx, args[1], "<=")}; 
         }
         static Value op_eq(Context& ctx, const std::vector<Value>& args) {
@@ -1912,11 +1968,21 @@ protected:
                 int64_t dummy;
                 if (Strings::is_number(args[0].s_val, dummy, context.assembler.m_config.numbers))
                     return Value{Value::Type::IMMEDIATE, 1};
+                double fraction;
+                if (Strings::is_decimal_fraction(args[0].s_val, fraction))
+                    return Value{Value::Type::IMMEDIATE, 1};
             }
             return Value{Value::Type::IMMEDIATE, 0};
         }
         static Value func_str(Context& context, const std::vector<Value>& args) {
-            return Value{Value::Type::STRING, Immediate(0), std::to_string(get_numeric_value(context, args[0], "STR").asInt())};
+            Immediate value = get_numeric_value(context, args[0], "STR");
+            if (value.isInt())
+                return Value{Value::Type::STRING, Immediate(0), std::to_string(value.asInt())};
+            char buffer[512];
+            auto result = std::to_chars(buffer, buffer + sizeof(buffer), value.asDouble(), std::chars_format::fixed);
+            if (result.ec != std::errc())
+                context.assembler.report_error("Unable to format STR argument.");
+            return Value{Value::Type::STRING, Immediate(0), std::string(buffer, result.ptr)};
         }
         static Value func_val(Context& context, const std::vector<Value>& args) {
             if (args[0].type != Value::Type::STRING)
@@ -1924,6 +1990,9 @@ protected:
             int64_t num_val;
             if (Strings::is_number(args[0].s_val, num_val, context.assembler.m_config.numbers))
                 return Value{Value::Type::IMMEDIATE, (int64_t)num_val};
+            double fraction;
+            if (Strings::is_decimal_fraction(args[0].s_val, fraction))
+                return Value{Value::Type::IMMEDIATE, fraction};
             context.assembler.report_error("VAL argument is not a valid number: \"" + args[0].s_val + "\"");
             return Value{Value::Type::IMMEDIATE, 0};
         }
@@ -2480,10 +2549,10 @@ protected:
                     }
                     val_stack.push_back({Value::Type::STRING, Immediate(0), s});
                 } else if (token.type == Token::Type::SYMBOL) {
-                    int64_t sum_val;
-                    if (!m_policy.on_symbol_resolve(token.s_val, sum_val))
+                    Value symbol_value;
+                    if (!m_policy.on_symbol_resolve(token.s_val, symbol_value))
                         return false;
-                    val_stack.push_back({Value::Type::IMMEDIATE, (int64_t)sum_val});
+                    val_stack.push_back(std::move(symbol_value));
                 } else if (token.type == Token::Type::FUNCTION) {
                     const FunctionInfo* func_info_ptr = nullptr;
                     auto builtin_it = get_function_map().find(token.s_val);
@@ -2619,6 +2688,13 @@ protected:
         virtual void on_pass_next() = 0;
 
         virtual bool on_symbol_resolve(const std::string& symbol, int64_t& out_value) = 0;
+        virtual bool on_symbol_resolve(const std::string& symbol, typename Expressions::Value& out_value) {
+            int64_t numeric_value;
+            if (!on_symbol_resolve(symbol, numeric_value))
+                return false;
+            out_value = {Expressions::Value::Type::IMMEDIATE, numeric_value};
+            return true;
+        }
         virtual void on_label_definition(const std::string& label) = 0;
         virtual void on_equ_directive(const std::string& label, const std::string& value) = 0;
         virtual void on_set_directive(const std::string& label, const std::string& value) = 0;
@@ -2732,26 +2808,53 @@ protected:
         }
         virtual bool on_pass_end() override { return true; }
         virtual void on_pass_next() override {}
-        virtual bool on_symbol_resolve(const std::string& symbol, int64_t& out_value) override {            
-            if (symbol == "$" || symbol == "@") {
-                out_value = this->m_context.address.current_logical;
+        static TypedValue to_typed_value(const typename Expressions::Value& value) {
+            if (value.type == Expressions::Value::Type::STRING)
+                return TypedValue::from_string(value.s_val);
+            return TypedValue{value.n_val, {}, false};
+        }
+        static typename Expressions::Value to_expressions_value(const TypedValue& value) {
+            if (value.isText)
+                return {Expressions::Value::Type::STRING, Immediate(0), value.text};
+            return {Expressions::Value::Type::IMMEDIATE, value.value};
+        }
+        virtual bool on_symbol_resolve(const std::string& symbol, int64_t& out_value) override {
+            typename Expressions::Value value;
+            if (!on_symbol_resolve(symbol, value))
+                return false;
+            if (value.type == Expressions::Value::Type::STRING) {
+                if (value.s_val.size() == 1)
+                    out_value = static_cast<unsigned char>(value.s_val[0]);
+                else
+                    out_value = 0;
+            } else
+                out_value = value.n_val.asInt();
+            return true;
+        }
+        virtual bool on_symbol_resolve(const std::string& symbol, typename Expressions::Value& out_value) override {
+            int64_t special_value;
+            if (resolve_special_symbol(symbol, special_value)) {
+                out_value = {Expressions::Value::Type::IMMEDIATE, Immediate(special_value)};
                 return true;
             }
-            else if (symbol == "$$") {
-                out_value = this->m_context.address.current_physical;
-                return true;
+            bool resolved = false;
+            std::string actual_symbol_name = this->get_absolute_symbol_name(symbol);
+            auto it = this->m_context.symbols.map.find(actual_symbol_name);
+            if (it != this->m_context.symbols.map.end()) {
+                typename Context::Symbols::Symbol* symbol_info = it->second;
+                if (symbol_info) {
+                    symbol_info->used = true;
+                    int index = symbol_info->index;
+                    if (index == -1)
+                        index = static_cast<int>(symbol_info->value.size()) - 1;
+                    const auto& value = symbol_info->value[index];
+                    out_value = to_expressions_value(value);
+                    resolved = !symbol_info->undefined[index];
+                }
             }
-            if (symbol == "$PHASE") {
-                out_value = this->m_context.phase_index;
-                return true;
-            }
-            std::string upper_symbol = symbol;
-            Strings::to_upper(upper_symbol);
-            if (upper_symbol == "$PASS") {
-                out_value = this->m_context.source.current_pass;
-                return true;
-            }
-            return false;
+            if (!resolved)
+                this->check_macro_param_hint(symbol);
+            return resolved;
         }
         virtual void on_label_definition(const std::string& label) override {
             if (!label.empty() && label[0] != '.')
@@ -3291,6 +3394,27 @@ protected:
             }
             return name;
         }
+        bool resolve_special_symbol(const std::string& symbol, int64_t& out_value) {
+            if (symbol == "$" || symbol == "@") {
+                out_value = this->m_context.address.current_logical;
+                return true;
+            }
+            else if (symbol == "$$") {
+                out_value = this->m_context.address.current_physical;
+                return true;
+            }
+            if (symbol == "$PHASE") {
+                out_value = this->m_context.phase_index;
+                return true;
+            }
+            std::string upper_symbol = symbol;
+            Strings::to_upper(upper_symbol);
+            if (upper_symbol == "$PASS") {
+                out_value = this->m_context.source.current_pass;
+                return true;
+            }
+            return false;
+        }
         void check_macro_param_hint(const std::string& symbol) {
             if (!m_context.macros.in_expansion || m_context.macros.stack.empty())
                 return;
@@ -3408,8 +3532,21 @@ protected:
                         typename Context::Symbols::Symbol* symbol = symbol_pair.second;
                         if (symbol) {
                             int index = symbol->index;
-                            if (!symbol->undefined[index])
-                                this->m_context.results.symbols_table[symbol_pair.first] = {symbol_pair.first, symbol->value[index], symbol->label};
+                            if (!symbol->undefined[index]) {
+                                const auto& value = symbol->value[index];
+                                typename SymbolInfo::ExtraValue extra;
+                                int64_t integer_value = 0;
+                                if (value.isText) {
+                                    if (value.text.size() == 1)
+                                        integer_value = static_cast<unsigned char>(value.text[0]);
+                                    extra = value.text;
+                                } else if (value.value.isFloat()) {
+                                    integer_value = value.value.asInt();
+                                    extra = value.value.asDouble();
+                                } else
+                                    integer_value = value.value.asInt();
+                                this->m_context.results.symbols_table[symbol_pair.first] = {symbol_pair.first, integer_value, symbol->label, std::move(extra)};
+                            }
                         }
                     }
                     return true;
@@ -3447,31 +3584,9 @@ protected:
             }
             this->reset_symbols_index();
         }
-        virtual bool on_symbol_resolve(const std::string& symbol, int64_t& out_value) override {
-            if (BasePolicy::on_symbol_resolve(symbol, out_value))
-                return true;
-            bool resolved = false;
-            std::string actual_symbol_name = this->get_absolute_symbol_name(symbol);
-            auto it = this->m_context.symbols.map.find(actual_symbol_name);
-            if (it != this->m_context.symbols.map.end()) {
-                typename Context::Symbols::Symbol *symbol = it->second;
-                if (symbol) {
-                    symbol->used = true;
-                    int index = symbol->index;
-                    if (index == -1)
-                        index = symbol->value.size() - 1;
-                    out_value = symbol->value[index];
-                    resolved = !symbol->undefined[index];
-                }
-            }
-            if (!resolved) {
-                this->check_macro_param_hint(symbol);
-            }
-            return resolved;
-        }
         virtual void on_label_definition(const std::string& label) override {
             BasePolicy::on_label_definition(label);
-            update_symbol(label, this->m_context.address.current_logical, false, false, true);
+            update_symbol(label, TypedValue{Immediate(static_cast<int64_t>(this->m_context.address.current_logical)), {}, false}, false, false, true);
         };
         virtual void on_equ_directive(const std::string& label, const std::string& value) override {
             on_const(label, value, false);
@@ -3528,7 +3643,7 @@ protected:
         }
     private:
         void on_const(const std::string& label, const std::string& value, bool redefinable) {
-            int64_t num_val = 0;
+            typename Expressions::Value evaluated_value;
             struct ForbidMemoryAccess {
                 bool& flag;
                 bool previous;
@@ -3536,8 +3651,8 @@ protected:
                 ~ForbidMemoryAccess() { flag = previous; }
             } guard(this->m_context.forbid_memory_access);
             Expressions expression(*this);
-            bool evaluated = expression.evaluate(value, num_val);
-            update_symbol(label, num_val, !evaluated, redefinable, false);
+            bool evaluated = expression.evaluate(value, evaluated_value);
+            update_symbol(label, evaluated ? BasePolicy::to_typed_value(evaluated_value) : TypedValue{}, !evaluated, redefinable, false);
         };
         bool all_used_symbols_defined() const {
             bool all_used_defined = true;
@@ -3552,7 +3667,7 @@ protected:
             }
             return all_used_defined;
         }
-        void update_symbol(const std::string& name, int64_t value, bool undefined, bool redefinable, bool label) {
+        void update_symbol(const std::string& name, const TypedValue& value, bool undefined, bool redefinable, bool label) {
             std::string actual_name = this->get_absolute_symbol_name(name);
             auto it = this->m_context.symbols.map.find(actual_name);
             if (it == this->m_context.symbols.map.end()) {
@@ -3609,24 +3724,6 @@ protected:
         virtual bool on_pass_end() override {
             this->m_context.results.blocks_table = m_blocks;
             return true;
-        }
-        virtual bool on_symbol_resolve(const std::string& symbol, int64_t& out_value) override {
-            if (BasePolicy::on_symbol_resolve(symbol, out_value))
-                return true;
-            std::string actual_symbol_name = this->get_absolute_symbol_name(symbol);
-            auto it = this->m_context.symbols.map.find(actual_symbol_name);
-            if (it != this->m_context.symbols.map.end()) {
-                typename Context::Symbols::Symbol *symbol = it->second;
-                if (symbol) {
-                    int index = symbol->index;
-                    if (index == -1)
-                        index = symbol->value.size() - 1;
-                    out_value = symbol->value[index];
-                    return true;
-                }
-            }
-            this->check_macro_param_hint(symbol);
-            return false;
         }
         virtual void on_label_definition(const std::string& label) override {
             BasePolicy::on_label_definition(label);

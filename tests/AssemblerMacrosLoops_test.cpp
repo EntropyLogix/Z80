@@ -1368,3 +1368,12 @@ AFTER:
     DW AFTER
 DEBUG EQU 1)", {0x07, 0x01, 0x80});
 }
+
+TEST_CASE(MacroWithoutActiveDefinitionSkipsBodyInSymbolsPhase) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(IF 0
+M MACRO
+    ERROR "body must not run"
+ENDM
+ENDIF
+M)", "Macro 'M' has no active definition.");
+}

@@ -1355,3 +1355,80 @@ TEST_CASE(LabelAddressCheckAllowsStablePrograms) {
     ASSERT_CODE("JP TARGET\nLD A, VALUE\nVALUE EQU 7\nTARGET: NOP", {0xC3, 0x05, 0x00, 0x3E, 0x07, 0x00});
     ASSERT_CODE("ORG 0x100\nCONST EQU 0x12\nVAR SET 0x34\nDB CONST\nDW VAR", {0x12, 0x34, 0x00});
 }
+
+TEST_CASE(TypedEquSetConstants) {
+    ASSERT_CODE("TEXT EQU \"AB\"\nDB TEXT", {0x41, 0x42});
+    ASSERT_CODE("LETTER EQU \"A\"\nLD A, LETTER", {0x3E, 0x41});
+    ASSERT_CODE("F EQU 1.5\nDB F*2", {0x03});
+    ASSERT_CODE("COUNT EQU 42\nDB COUNT", {42});
+
+    ASSERT_CODE("TEXT SET \"AB\"\nDB TEXT", {0x41, 0x42});
+    ASSERT_CODE("LETTER SET \"A\"\nDB LETTER", {0x41});
+    ASSERT_CODE("F SET 1.5\nDB F*2", {0x03});
+    ASSERT_CODE("COUNT SET 42\nDB COUNT", {42});
+    ASSERT_CODE("T SET \"A\"\nT SET T+\"B\"\nDB T", {0x41, 0x42});
+
+    ASSERT_CODE("TEXT DEFL \"AB\"\nDB TEXT", {0x41, 0x42});
+    ASSERT_CODE("LETTER DEFL \"A\"\nDB LETTER", {0x41});
+    ASSERT_CODE("F DEFL 1.5\nDB F*2", {0x03});
+    ASSERT_CODE("COUNT DEFL 42\nDB COUNT", {42});
+
+    ASSERT_CODE("DB FORWARD\nFORWARD EQU \"XY\"", {0x58, 0x59});
+    ASSERT_CODE("DB F_FORWARD*2\nF_FORWARD EQU 1.5", {0x03});
+    ASSERT_CODE("DB COUNT_FORWARD\nCOUNT_FORWARD EQU 7", {7});
+    ASSERT_CODE("BASE EQU \"A\"\nDERIVED EQU BASE+\"B\"\nDB DERIVED", {0x41, 0x42});
+    ASSERT_CODE("BASE SET \"A\"\nDERIVED EQU BASE+\"B\"\nBASE SET \"C\"\nDB DERIVED, BASE", {0x41, 0x42, 0x43});
+    ASSERT_CODE("BASE SET 1.5\nDERIVED SET BASE*2\nBASE SET 3.5\nDB DERIVED, BASE*2", {0x03, 0x07});
+}
+
+TEST_CASE(NanConstantStabilizes) {
+    ASSERT_CODE("N EQU SQRT(-1)\nDB 1", {0x01});
+}
+
+TEST_CASE(ForwardTextConstantWithLabelAndWord) {
+    ASSERT_CODE("ORG 0x8000\nDB T\nTARGET: DB 1\nDW TARGET\nT EQU \"ABC\"", {0x41, 0x42, 0x43, 0x01, 0x03, 0x80});
+}
+
+TEST_CASE(IfdefAndIfndefSeeTypedConstants) {
+    ASSERT_CODE("F EQU 1.5\nIFDEF F\nDB 1\nENDIF\nDB 9", {0x01, 0x09});
+    ASSERT_CODE("F EQU 1.5\nIFNDEF F\nDB 1\nELSE\nDB 2\nENDIF\nDB 9", {0x02, 0x09});
+    ASSERT_CODE("T EQU \"ABC\"\nIFDEF T\nDB 1\nENDIF\nDB 9", {0x01, 0x09});
+    ASSERT_CODE("T EQU \"ABC\"\nIFNDEF T\nDB 1\nELSE\nDB 2\nENDIF\nDB 9", {0x02, 0x09});
+    ASSERT_CODE("ORG 0x8000\nF EQU 1.5\nIFDEF F\nDB 1\nENDIF\nAFTER: DB 2\nDW F\nDW AFTER", {0x01, 0x02, 0x01, 0x00, 0x01, 0x80});
+    ASSERT_CODE("ORG 0x8000\nT EQU \"ABC\"\nIFDEF T\nDB 1\nENDIF\nAFTER: DB 2\nDB T\nDW AFTER", {0x01, 0x02, 0x41, 0x42, 0x43, 0x01, 0x80});
+}
+
+TEST_CASE(SymbolInfoKeepsTypedValuesAndSourceCompatibility) {
+    auto program = compile_order_program(
+        "INT EQU 42\n"
+        "NEG_FRAC EQU -1.5\n"
+        "POS_FRAC EQU 1.5\n"
+        "TEXT EQU \"AB\"\n"
+        "CH EQU \"A\"\n"
+        "LABEL: NOP\n");
+    CHECK_TEST(program.success, "SymbolInfo typed program compiles");
+    const auto& symbols = program.symbols;
+    CHECK_TEST(symbols.at("INT").value == 42, "SymbolInfo.value keeps integer constants");
+    CHECK_TEST(!symbols.at("INT").label, "SymbolInfo.label is false for integer constants");
+    CHECK_TEST(std::holds_alternative<std::monostate>(symbols.at("INT").extra), "SymbolInfo.extra is empty for integer constants");
+    CHECK_TEST(symbols.at("TEXT").value == 0, "SymbolInfo.value is zero for multi-character text");
+    CHECK_TEST(std::holds_alternative<std::string>(symbols.at("TEXT").extra), "SymbolInfo.extra holds multi-character text");
+    CHECK_TEST(std::get<std::string>(symbols.at("TEXT").extra) == "AB", "SymbolInfo.extra multi-character text value");
+    CHECK_TEST(symbols.at("CH").value == 0x41, "SymbolInfo.value keeps single-character text code");
+    CHECK_TEST(std::holds_alternative<std::string>(symbols.at("CH").extra), "SymbolInfo.extra holds single-character text");
+    CHECK_TEST(std::get<std::string>(symbols.at("CH").extra) == "A", "SymbolInfo.extra single-character text value");
+    CHECK_TEST(symbols.at("POS_FRAC").value == 1, "SymbolInfo.value truncates positive fraction");
+    CHECK_TEST(std::holds_alternative<double>(symbols.at("POS_FRAC").extra), "SymbolInfo.extra holds positive fraction");
+    CHECK_TEST(std::get<double>(symbols.at("POS_FRAC").extra) == 1.5, "SymbolInfo.extra positive fraction value");
+    CHECK_TEST(symbols.at("NEG_FRAC").value == -1, "SymbolInfo.value truncates negative fraction toward zero");
+    CHECK_TEST(std::holds_alternative<double>(symbols.at("NEG_FRAC").extra), "SymbolInfo.extra holds negative fraction");
+    CHECK_TEST(std::get<double>(symbols.at("NEG_FRAC").extra) == -1.5, "SymbolInfo.extra negative fraction value");
+    CHECK_TEST(symbols.at("LABEL").value == 0 && symbols.at("LABEL").label, "SymbolInfo.label keeps label values");
+    CHECK_TEST(std::holds_alternative<std::monostate>(symbols.at("LABEL").extra), "SymbolInfo.extra is empty for labels");
+
+    Z80::Assembler<Z80::StandardBus>::SymbolInfo legacy{"LEGACY", 7, false};
+    CHECK_TEST(legacy.name == "LEGACY" && legacy.value == 7 && !legacy.label, "SymbolInfo keeps original three-field aggregate initialization");
+    CHECK_TEST(std::holds_alternative<std::monostate>(legacy.extra), "SymbolInfo leaves extra empty for legacy initialization");
+    int64_t legacy_value = legacy.value;
+    CHECK_TEST(legacy_value == 7, "SymbolInfo.value remains integer for existing consumers");
+}

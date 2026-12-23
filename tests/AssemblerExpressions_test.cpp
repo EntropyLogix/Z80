@@ -891,8 +891,7 @@ TEST_CASE(RelationalAndEqualityOperators) {
     ASSERT_CODE("DB 2 < 10", {1});
     
     // String vs String (Lexicographical)
-    // Removed: Relational operators no longer support strings
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB \"AA\" < \"AB\"", "Type Mismatch in <: Expected number or single-character string.");
+    ASSERT_CODE("DB \"AA\" < \"AB\"", {1});
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB \"10\" < \"2\"", "Type Mismatch in <: Expected number or single-character string.");
     
     // Mixed (String len=1 vs Number)
@@ -1025,4 +1024,34 @@ TEST_CASE(NumberPrefixWithExpressionsDisabled) {
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.expressions.enabled = false;
     ASSERT_CODE_WITH_OPTS("LD A, 0X10", {0x3E, 0x10}, config);
+}
+
+TEST_CASE(TextComparisonsAndConversions) {
+    ASSERT_CODE("DB \"AB\" < \"AC\", \"AC\" > \"AB\", \"AB\" <= \"AB\", \"AC\" >= \"AB\"", {1, 1, 1, 1});
+    ASSERT_CODE("DB \"AB\" > \"AC\", \"AC\" < \"AB\", \"AB\" >= \"AC\", \"AC\" <= \"AB\"", {0, 0, 0, 0});
+    ASSERT_CODE("DB VAL(\"1.5\")*2", {3});
+    ASSERT_CODE("DB VAL(\"-1.5\")*2", {0xFD});
+    ASSERT_CODE("DB VAL(\"2.25\")*4", {9});
+    ASSERT_CODE("F EQU VAL(\"1.5\")\nDB F*2", {3});
+    ASSERT_CODE("DB VAL(STR(1.5))*2", {3});
+    ASSERT_CODE("DB STR(1.5)", {'1', '.', '5'});
+    ASSERT_CODE("DB STR(VAL(\"1.5\"))", {'1', '.', '5'});
+    ASSERT_CODE("DB STR(0.0000001)", {'0', '.', '0', '0', '0', '0', '0', '0', '1'});
+    ASSERT_CODE("DB STR(-0.0000001)", {'-', '0', '.', '0', '0', '0', '0', '0', '0', '1'});
+    ASSERT_CODE("DB STR(10000000000.0 * 10000000000.0)", {'1', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0'});
+}
+
+TEST_CASE(ValAndIsNumberFractionSyntax) {
+    ASSERT_CODE("DB VAL(\"42\")", {42});
+    ASSERT_CODE("DB VAL(\"0x10\")", {16});
+    ASSERT_CODE("DB ISNUMBER(\"42\"), ISNUMBER(\"1.5\"), ISNUMBER(\"-1.5\")", {1, 1, 1});
+    ASSERT_CODE("DB ISNUMBER(\"1e2\"), ISNUMBER(\"0x1p3\"), ISNUMBER(\"inf\"), ISNUMBER(\"nan\"), ISNUMBER(\" 1.5\")", {0, 0, 0, 0, 0});
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\"0x1p3\")", "VAL argument is not a valid number: \"0x1p3\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\"1e2\")", "VAL argument is not a valid number: \"1e2\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\" 1.5\")", "VAL argument is not a valid number: \" 1.5\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\"inf\")", "VAL argument is not a valid number: \"inf\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\"nan\")", "VAL argument is not a valid number: \"nan\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\".5\")", "VAL argument is not a valid number: \".5\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\"1.\")", "VAL argument is not a valid number: \"1.\"");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("DB VAL(\"+1.5\")", "VAL argument is not a valid number: \"+1.5\"");
 }
