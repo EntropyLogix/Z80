@@ -1398,6 +1398,46 @@ TEST_CASE(IfdefAndIfndefSeeTypedConstants) {
     ASSERT_CODE("ORG 0x8000\nT EQU \"ABC\"\nIFDEF T\nDB 1\nENDIF\nAFTER: DB 2\nDB T\nDW AFTER", {0x01, 0x02, 0x41, 0x42, 0x43, 0x01, 0x80});
 }
 
+TEST_CASE(InactiveBranchConstantsKeepLastValue) {
+    auto lib_program = compile_order_program(
+        "    ORG 0x8000\n"
+        "    IFNDEF LIB\n"
+        "LIB EQU 1\n"
+        "    ENDIF\n"
+        "    DB LIB\n");
+    CHECK_TEST(lib_program.success, "IFNDEF default constant program compiles");
+    CHECK_TEST(lib_program.bytes == std::vector<uint8_t>{0x01}, "IFNDEF default constant emits 01");
+    auto lib_symbol = lib_program.symbols.find("LIB");
+    CHECK_TEST(lib_symbol != lib_program.symbols.end() && lib_symbol->second.value == 1, "LIB in symbol table has value 1");
+
+    ASSERT_CODE(
+        "    IFNDEF OPT\n"
+        "OPT EQU 5\n"
+        "    ENDIF\n"
+        "    IF OPT == 5\n"
+        "    DB 5\n"
+        "    ELSE\n"
+        "    DB 6\n"
+        "    ENDIF\n", {0x05});
+    ASSERT_CODE(
+        "    IFNDEF OPT\n"
+        "OPT EQU \"FAST\"\n"
+        "    ENDIF\n"
+        "    IF OPT == \"FAST\"\n"
+        "    DB 5\n"
+        "    ELSE\n"
+        "    DB 6\n"
+        "    ENDIF\n", {0x05});
+    ASSERT_CODE(
+        "    IF DEBUG\n"
+        "K1 EQU 7\n"
+        "    ELSE\n"
+        "K2 EQU 5\n"
+        "    ENDIF\n"
+        "    DB K1\n"
+        "DEBUG EQU 1\n", {0x07});
+}
+
 TEST_CASE(SymbolInfoKeepsTypedValuesAndSourceCompatibility) {
     auto program = compile_order_program(
         "INT EQU 42\n"

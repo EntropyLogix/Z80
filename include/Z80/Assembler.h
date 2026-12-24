@@ -2923,9 +2923,7 @@ protected:
                 typename Context::Symbols::Symbol* symbol_info = it->second;
                 if (symbol_info) {
                     symbol_info->used = true;
-                    int index = symbol_info->index;
-                    if (index == -1)
-                        index = static_cast<int>(symbol_info->value.size()) - 1;
+                    int index = symbol_value_index(symbol_info);
                     const auto& value = symbol_info->value[index];
                     out_value = to_expressions_value(value);
                     resolved = !symbol_info->undefined[index];
@@ -3757,6 +3755,11 @@ protected:
                     symbol->index = -1;
             }
         }
+        static int symbol_value_index(const typename Context::Symbols::Symbol* symbol) {
+            if (symbol->index == -1)
+                return static_cast<int>(symbol->value.size()) - 1;
+            return symbol->index;
+        }
         std::string get_absolute_symbol_name(const std::string& name) {
             for (auto it = m_context.symbols.scope_stack.rbegin(); it != m_context.symbols.scope_stack.rend(); ++it) {
                 if (it->local_symbols.count(name))
@@ -3909,7 +3912,7 @@ protected:
                     for (const auto& symbol_pair : this->m_context.symbols.map) {
                         typename Context::Symbols::Symbol* symbol = symbol_pair.second;
                         if (symbol) {
-                            int index = symbol->index;
+                            int index = this->symbol_value_index(symbol);
                             if (!symbol->undefined[index]) {
                                 const auto& value = symbol->value[index];
                                 typename SymbolInfo::ExtraValue extra;
@@ -3949,7 +3952,7 @@ protected:
                     for (const auto& symbol_pair : this->m_context.symbols.map) {
                         typename Context::Symbols::Symbol* symbol = symbol_pair.second;
                         if (symbol) {
-                            int index = symbol->index;
+                            int index = this->symbol_value_index(symbol);
                             if (symbol->undefined[index]) {
                                 error_msg += (first ? "" : ", ") + symbol_pair.first;
                                 first = false;
@@ -4056,7 +4059,7 @@ protected:
             for (const auto& symbol_pair : this->m_context.symbols.map) {
                 typename Context::Symbols::Symbol* symbol = symbol_pair.second;
                 if (symbol) {
-                    if (symbol->used && symbol->undefined[symbol->index]) {
+                    if (symbol->used && symbol->undefined[this->symbol_value_index(symbol)]) {
                         all_used_defined = false;
                         break;
                     }
@@ -4086,9 +4089,10 @@ protected:
                         m_symbols_stable = false;
                         return;
                     }
-                    if (symbol->value[index] != value || symbol->undefined[index] != undefined) {
-                        symbol->value[index] = value;
-                        symbol->undefined[index] = undefined;
+                    int current_index = this->symbol_value_index(symbol);
+                    if (symbol->value[current_index] != value || symbol->undefined[current_index] != undefined) {
+                        symbol->value[current_index] = value;
+                        symbol->undefined[current_index] = undefined;
                         m_symbols_stable = false;
                     }
                 }
