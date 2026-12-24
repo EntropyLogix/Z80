@@ -237,22 +237,20 @@ SAFE_LD A, 10
     SAFE_LD , 30 ; Empty reg
 
     ; --------------------------------------------------------------------------
-    ; 13. Struct Simulation
+    ; 13. Structures
     ; --------------------------------------------------------------------------
-    
-    ; Define offsets
-    ST_X    EQU 0
-    ST_Y    EQU 1
-    ST_HP   EQU 2
-    ST_SIZE EQU 3
-    
+Player STRUCT
+    x  BYTE 10
+    y  BYTE 20
+    hp BYTE 100
+Player ENDS
+
     ; Access struct fields
     LD IX, PlayerObj
-    LD A, (IX + ST_HP)
-    
+    LD A, (IX + Player.hp)
+
     ; Define instance
-PlayerObj:
-    DB 10, 20, 100
+PlayerObj Player
 
     ; --------------------------------------------------------------------------
     ; 14. Assertions

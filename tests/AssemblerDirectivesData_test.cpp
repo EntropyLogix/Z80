@@ -1442,3 +1442,50 @@ TEST_CASE(AdditionalDirectiveOptions) {
     ASSERT_CODE_WITH_OPTS("V = 1\nLD A, V", {0x3E, 0x01}, config);
     ASSERT_COMPILE_FAILS_WITH_MESSAGE_AND_OPTS("V = 1\nV SET 2", config, "Cannot redefine constant symbol: V");
 }
+
+TEST_CASE(StructureFieldDataTypes) {
+    ASSERT_CODE(R"(
+        All STRUCT
+            a BYTE 1
+            b WORD 2
+            c DWORD 3
+            d DS 4, 0xAA
+            e BLOCK 3
+        All ENDS
+        inst All
+    )", {0x01, 0x02, 0x00, 0x03, 0x00, 0x00, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0x00, 0x00, 0x00});
+    ASSERT_CODE(R"(
+        Zeros STRUCT
+            a BYTE
+            b WORD
+            c DWORD
+        Zeros ENDS
+        inst Zeros
+    )", {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+}
+
+TEST_CASE(StructureDefaultRangeErrors) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE 256\nSt ENDS\ninst St", "Unsupported or out-of-range operand for DB: 256");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE -129\nSt ENDS", "Unsupported or out-of-range operand for DB: -129");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x WORD 70000\nSt ENDS", "Unsupported operand for DW: 70000");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x WORD -32769\nSt ENDS", "Unsupported operand for DW: -32769");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x DWORD \"AB\"\nSt ENDS", "Unsupported operand for DWORD/DD/DEFD: AB");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n b DS \"abc\"\nSt ENDS", "DS size must be a number.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n b DS 4, \"abc\"\nSt ENDS", "DS fill value must be a number.");
+}
+
+TEST_CASE(StructureKeywordCompatibilityData) {
+    std::vector<uint8_t> expected = {0x11, 0x22, 0x00, 0x33, 0x00, 0x00, 0x00};
+    expected.insert(expected.end(), 17, 0xAA);
+    expected.push_back(0x11);
+    expected.push_back(0x22);
+    ASSERT_CODE(R"(
+STRUCT EQU 0x11
+ENDS EQU 0x22
+BYTE STRUCT
+WORD ENDS
+DWORD STRUCT + ENDS
+BLOCK STRUCT, 0xAA
+DB STRUCT, ENDS
+    )", expected);
+}

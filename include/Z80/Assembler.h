@@ -202,6 +202,31 @@
 //   ENDP      | [<name>] ENDP           | Ends a procedure block. If <name> is provided, it must match the PROC name.
 //   LOCAL     | LOCAL <sym1>, ...       | Declares symbols as local within a macro or procedure.
 //
+// Structures:
+//   A structure declares an ordered field layout with a size and field offsets.
+//   Fields are declared as `<field> <type> [<default>]`, where <type> is BYTE, WORD,
+//   DWORD, DS <count> [, <fill>], BLOCK <count> [, <fill>], or a previously defined
+//   structure. Fields have no alignment. Field defaults are expressions evaluated at
+//   the field declaration like EQU and may refer forward.
+//
+//   A structure registers `<name>` (its size), `<name>.<field>` and nested field
+//   offsets as ordinary constants. An instance `<instance> <type>` or
+//   `<instance>: <type>` emits the field defaults and creates address labels for the
+//   instance and each field path. A field without a default emits zero bytes.
+//
+//   Directive | Syntax                  | Description
+//   ----------|-------------------------|------------------------------------------------
+//   STRUCT    | <name> STRUCT           | Starts a structure definition.
+//   ENDS      | [<name>] ENDS           | Ends a structure definition; the optional name must match.
+//
+//   Example:
+//     Point STRUCT
+//         x BYTE 1
+//         y WORD 2
+//     Point ENDS
+//     player Point
+//     LD A, (player.y)
+//
 // Conditional Compilation:
 //   Directive | Syntax                  | Description
 //   ----------|-------------------------|------------------------------------------------------------------
@@ -1096,6 +1121,37 @@ protected:
             std::vector<BlockInfo> blocks_table;
             std::vector<ListingLine> listing;
         } results;
+        struct Structures {
+            enum class FieldKind { BYTE, WORD, DWORD, DS, BLOCK, NESTED };
+            struct Field {
+                std::string name;
+                FieldKind kind = FieldKind::BYTE;
+                std::string type_name;
+                std::string default_expr;
+                bool has_default = false;
+                std::string size_expr;
+                std::string fill_expr;
+                bool has_fill = false;
+                int64_t size = 0;
+                int64_t offset = 0;
+                bool unresolved = false;
+                bool offset_unresolved = false;
+                std::vector<uint8_t> default_bytes;
+                uint8_t fill_value = 0;
+            };
+            struct Definition {
+                std::string name;
+                std::vector<Field> fields;
+                int64_t size = 0;
+                bool unresolved = false;
+            };
+            std::map<std::string, Definition> active_definitions;
+            Definition current_definition;
+            bool in_definition = false;
+            std::string current_name;
+            std::set<std::string> current_pass_symbols;
+            std::set<std::string> previous_pass_symbols;
+        } structures;
         struct Macros {
             struct Macro {
                 std::vector<std::string> arg_names;
@@ -1132,7 +1188,8 @@ protected:
                 CONDITIONAL,
                 REPEAT,
                 WHILE,
-                PROCEDURE
+                PROCEDURE,
+                STRUCTURE
             };
             struct ConditionalState {
                 bool is_active;
@@ -2738,6 +2795,10 @@ protected:
         virtual bool on_operand_not_matching(const typename Operands::Operand& operand, typename Operands::Operand::Type expected) = 0;
         virtual void on_source_line_begin() = 0;
         virtual void on_source_line_end() = 0;
+        virtual void on_structure_begin(const std::string& name) = 0;
+        virtual void on_structure_line(const typename Strings::Tokens& tokens) = 0;
+        virtual void on_structure_end(const std::string& name) = 0;
+        virtual void on_structure_instance(const std::string& label, const std::string& type_name, bool has_extra, const std::string& extra) = 0;
         virtual void on_assemble(std::vector<uint8_t> bytes, bool is_code) = 0;
     };
     void add_custom_directive(const std::string& name, std::function<void(IPhasePolicy&, const std::vector<typename Strings::Tokens::Token>&)> func) {
@@ -2764,6 +2825,12 @@ protected:
             m_context.instruction_options_stack.clear();
             m_context.optimization = {};
             m_context.source.end_reached = false;
+            m_context.structures.active_definitions.clear();
+            m_context.structures.current_definition = {};
+            m_context.structures.in_definition = false;
+            m_context.structures.current_name.clear();
+            m_context.structures.current_pass_symbols.clear();
+            m_context.structures.previous_pass_symbols.clear();
         }
         virtual void on_finalize() override {
             if (m_context.macros.in_expansion)
@@ -2782,6 +2849,12 @@ protected:
                         m_context.assembler.report_error("Unterminated WHILE block (missing ENDW).");
                     case Context::Source::ControlType::PROCEDURE:
                         m_context.assembler.report_error("Unterminated PROC block (missing ENDP).");
+                        break;
+                    case Context::Source::ControlType::STRUCTURE:
+                        m_context.assembler.report_error("Unterminated STRUCT block (missing ENDS).");
+                        break;
+                    case Context::Source::ControlType::NONE:
+                        break;
                 }
             }
         }
@@ -2805,6 +2878,12 @@ protected:
             m_context.prev_jump_targets = std::move(m_context.jump_targets);
             m_context.jump_targets.clear();
             m_context.source.end_reached = false;
+            m_context.structures.previous_pass_symbols = m_context.structures.current_pass_symbols;
+            m_context.structures.current_pass_symbols.clear();
+            m_context.structures.active_definitions.clear();
+            m_context.structures.current_definition = {};
+            m_context.structures.in_definition = false;
+            m_context.structures.current_name.clear();
         }
         virtual bool on_pass_end() override { return true; }
         virtual void on_pass_next() override {}
@@ -3367,7 +3446,303 @@ protected:
             m_context.macros.in_expansion = true;
             m_context.macros.is_exiting = false;
         }
+        virtual void on_structure_begin(const std::string& name) override {
+            auto& ctx = m_context;
+            if (ctx.structures.in_definition)
+                report_structure_only_fields(ctx.structures.current_name);
+            if (!ctx.macros.stack.empty())
+                ctx.assembler.report_error("Structure definitions are not supported inside a macro.");
+            if (!ctx.repeat.stack.empty() || !ctx.while_loop.stack.empty())
+                ctx.assembler.report_error("Structure definitions are not supported inside a loop.");
+            if (!ctx.assembler.m_keywords.is_valid_label_name(name))
+                ctx.assembler.report_error("Invalid label name: '" + name + "'");
+            if (!ctx.symbols.scope_stack.empty() && !ctx.symbols.scope_stack.back().local_symbols.empty())
+                ctx.assembler.report_error("Structures in PROC with local names are not supported.");
+            if (ctx.structures.active_definitions.count(name))
+                ctx.assembler.report_error("Duplicate structure definition: " + name);
+            ctx.structures.in_definition = true;
+            ctx.structures.current_name = name;
+            ctx.structures.current_definition = {};
+            ctx.structures.current_definition.name = name;
+            ctx.source.control_stack.push_back(Context::Source::ControlType::STRUCTURE);
+        }
+        virtual void on_structure_line(const typename Strings::Tokens& tokens) override {
+            auto& ctx = m_context;
+            if (!ctx.structures.in_definition || tokens.count() == 0)
+                return;
+            const std::string current = ctx.structures.current_name;
+            if (tokens.count() == 1 && tokens[0].upper() == "ENDS") {
+                finish_structure_definition();
+                return;
+            }
+            if (tokens.count() >= 2 && tokens[1].upper() == "ENDS" &&
+                ctx.assembler.m_keywords.is_valid_label_name(tokens[0].original())) {
+                if (tokens.count() != 2)
+                    report_structure_only_fields(current);
+                const std::string given = tokens[0].original();
+                if (given != current)
+                    ctx.assembler.report_error("ENDS name '" + given + "' does not match current structure '" + current + "'.");
+                finish_structure_definition();
+                return;
+            }
+            if (tokens.count() < 2) {
+                report_structure_only_fields(current);
+                return;
+            }
+            const std::string field_name = tokens[0].original();
+            const std::string type_raw = tokens[1].original();
+            const std::string type_upper = tokens[1].upper();
+            const bool scalar_type = type_upper == "BYTE" || type_upper == "WORD" || type_upper == "DWORD";
+            const bool block_type = type_upper == "DS" || type_upper == "BLOCK";
+            if (type_upper == "STRUCT" || type_upper == "ENDS") {
+                report_structure_only_fields(current);
+                return;
+            }
+            if (!scalar_type && !block_type && !ctx.assembler.m_keywords.is_valid_label_name(type_raw)) {
+                report_structure_only_fields(current);
+                return;
+            }
+            if (ctx.assembler.m_keywords.is_reserved(field_name) || !ctx.assembler.m_keywords.is_valid_label_name(field_name)) {
+                report_structure_only_fields(current);
+                return;
+            }
+            if (ctx.macros.definitions.count(field_name) || ctx.macros.active_definitions.count(field_name)) {
+                report_structure_only_fields(current);
+                return;
+            }
+            if (!ctx.symbols.scope_stack.empty() && ctx.symbols.scope_stack.back().local_symbols.count(field_name))
+                ctx.assembler.report_error("Structures in PROC with local names are not supported.");
+            for (const auto& existing : ctx.structures.current_definition.fields) {
+                if (existing.name == field_name)
+                    ctx.assembler.report_error("Duplicate structure field: " + current + "." + field_name);
+            }
+            std::string rest;
+            for (size_t i = 2; i < tokens.count(); ++i) {
+                if (i > 2)
+                    rest += " ";
+                rest += tokens[i].original();
+            }
+            const bool has_rest = tokens.count() > 2;
+            typename Context::Structures::Field field;
+            field.name = field_name;
+            if (scalar_type) {
+                if (type_upper == "BYTE") {
+                    field.kind = Context::Structures::FieldKind::BYTE;
+                    field.size = 1;
+                } else if (type_upper == "WORD") {
+                    field.kind = Context::Structures::FieldKind::WORD;
+                    field.size = 2;
+                } else {
+                    field.kind = Context::Structures::FieldKind::DWORD;
+                    field.size = 4;
+                }
+                field.has_default = has_rest;
+                if (has_rest)
+                    field.default_expr = rest;
+                if (this->is_assembly_phase()) {
+                    compute_scalar_default(field);
+                } else if (field.has_default) {
+                    Expressions expr_eval(*this);
+                    typename Expressions::Value value;
+                    expr_eval.evaluate(field.default_expr, value);
+                }
+            } else if (block_type) {
+                field.kind = type_upper == "DS" ? Context::Structures::FieldKind::DS : Context::Structures::FieldKind::BLOCK;
+                typename Strings::Tokens::Token rest_token(rest);
+                auto args = has_rest ? rest_token.to_arguments(',') : std::vector<typename Strings::Tokens::Token>{};
+                if (args.empty() || args.size() > 2)
+                    ctx.assembler.report_error(type_upper + " requires 1 or 2 operands.");
+                field.size_expr = args[0].original();
+                field.has_fill = args.size() == 2;
+                if (field.has_fill)
+                    field.fill_expr = args[1].original();
+                Operands operand_parser(*this);
+                auto size_op = operand_parser.parse(field.size_expr, type_upper);
+                bool size_numeric = size_op.type == Operands::Operand::Type::IMMEDIATE || size_op.type == Operands::Operand::Type::MEM_IMMEDIATE || (size_op.type == Operands::Operand::Type::STRING && size_op.str_val.length() == 1);
+                if (size_op.type == Operands::Operand::Type::UNKNOWN) {
+                    field.size = 0;
+                    field.unresolved = true;
+                } else if (!size_numeric || size_op.num_val < 0 || size_op.num_val > 65535) {
+                    ctx.assembler.report_error(type_upper + " size must be a number.");
+                } else {
+                    field.size = size_op.num_val;
+                }
+                if (field.has_fill) {
+                    auto fill_op = operand_parser.parse(field.fill_expr, type_upper);
+                    bool fill_numeric = fill_op.type == Operands::Operand::Type::IMMEDIATE || fill_op.type == Operands::Operand::Type::MEM_IMMEDIATE || (fill_op.type == Operands::Operand::Type::STRING && fill_op.str_val.length() == 1);
+                    bool fill_ok = fill_numeric && fill_op.num_val >= -128 && fill_op.num_val <= 255;
+                    if (this->is_assembly_phase()) {
+                        if (!fill_ok)
+                            ctx.assembler.report_error(type_upper + " fill value must be a number.");
+                        field.fill_value = static_cast<uint8_t>(fill_op.num_val);
+                    } else if (fill_op.type != Operands::Operand::Type::UNKNOWN && !fill_ok) {
+                        ctx.assembler.report_error(type_upper + " fill value must be a number.");
+                    }
+                }
+            } else {
+                if (type_raw == current)
+                    ctx.assembler.report_error("Structure '" + current + "' cannot contain itself.");
+                auto definition_it = ctx.structures.active_definitions.find(type_raw);
+                if (definition_it == ctx.structures.active_definitions.end()) {
+                    if (has_future_structure_definition(type_raw))
+                        ctx.assembler.report_error("Structure type '" + type_raw + "' used before its definition.");
+                    else
+                        ctx.assembler.report_error("Unknown structure type: " + type_raw);
+                }
+                if (has_rest)
+                    ctx.assembler.report_error("Structure field initializer is not supported: " + current + "." + field_name);
+                field.kind = Context::Structures::FieldKind::NESTED;
+                field.type_name = type_raw;
+                field.size = definition_it->second.size;
+                field.unresolved = definition_it->second.unresolved;
+            }
+            ctx.structures.current_definition.fields.push_back(std::move(field));
+        }
+        virtual void on_structure_end(const std::string& name) override {
+            if (!m_context.structures.in_definition)
+                m_context.assembler.report_error("ENDS without STRUCT.");
+            if (name != m_context.structures.current_name)
+                m_context.assembler.report_error("ENDS name '" + name + "' does not match current structure '" + m_context.structures.current_name + "'.");
+            finish_structure_definition();
+        }
+        virtual void on_structure_instance(const std::string& label, const std::string& type_name, bool has_extra, const std::string& extra) override {
+            auto& ctx = m_context;
+            if (!label.empty() && label[0] == '.')
+                ctx.assembler.report_error("Structure instance cannot use a local label: '" + label + "'.");
+            if (!ctx.symbols.scope_stack.empty() && !ctx.symbols.scope_stack.back().local_symbols.empty())
+                ctx.assembler.report_error("Structures in PROC with local names are not supported.");
+            auto definition_it = ctx.structures.active_definitions.find(type_name);
+            if (definition_it == ctx.structures.active_definitions.end()) {
+                if (has_future_structure_definition(type_name))
+                    ctx.assembler.report_error("Structure type '" + type_name + "' used before its definition.");
+                else
+                    ctx.assembler.report_error("Unknown structure type: " + type_name);
+            }
+            if (has_extra)
+                ctx.assembler.report_error("Structure instance values are not supported: " + extra);
+            on_label_definition(label);
+            if (!this->is_assembly_phase())
+                ctx.structures.current_pass_symbols.insert(label);
+            emit_structure_fields(definition_it->second, label);
+            ctx.symbols.last_global_label = label;
+        }
+        virtual void on_structure_registered(const typename Context::Structures::Definition& definition) {}
     protected:
+        void report_structure_only_fields(const std::string& name) {
+            m_context.assembler.report_error("Only field declarations are allowed inside STRUCT '" + name + "'.");
+        }
+        void finish_structure_definition() {
+            auto& ctx = m_context;
+            auto& definition = ctx.structures.current_definition;
+            int64_t offset = 0;
+            bool unresolved = false;
+            for (auto& field : definition.fields) {
+                field.offset = offset;
+                field.offset_unresolved = unresolved;
+                if (field.unresolved)
+                    unresolved = true;
+                offset += field.size;
+            }
+            definition.size = offset;
+            definition.unresolved = unresolved;
+            auto& stored = ctx.structures.active_definitions[definition.name];
+            stored = definition;
+            on_structure_registered(stored);
+            ctx.structures.in_definition = false;
+            ctx.structures.current_name.clear();
+            ctx.structures.current_definition = {};
+            if (!ctx.source.control_stack.empty() && ctx.source.control_stack.back() == Context::Source::ControlType::STRUCTURE)
+                ctx.source.control_stack.pop_back();
+        }
+        bool has_future_structure_definition(const std::string& name) const {
+            const auto& ctx = m_context;
+            for (size_t i = ctx.source.line_index; i < ctx.source.lines.size(); ++i) {
+                typename Strings::Tokens tokens;
+                tokens.process(ctx.source.lines[i].content);
+                if (tokens.count() >= 2 && tokens[1].upper() == "STRUCT" && tokens[0].original() == name)
+                    return true;
+            }
+            return false;
+        }
+        void compute_scalar_default(typename Context::Structures::Field& field) {
+            auto& assembler = m_context.assembler;
+            if (!field.has_default) {
+                field.default_bytes.assign(static_cast<size_t>(field.size), 0);
+                return;
+            }
+            std::string mnemonic = field.kind == Context::Structures::FieldKind::BYTE ? "DB" : (field.kind == Context::Structures::FieldKind::WORD ? "DW" : "DWORD");
+            Operands operand_parser(*this);
+            auto operand = operand_parser.parse(field.default_expr, mnemonic);
+            bool single_value = operand.type == Operands::Operand::Type::IMMEDIATE || operand.type == Operands::Operand::Type::MEM_IMMEDIATE || (operand.type == Operands::Operand::Type::STRING && operand.str_val.length() == 1);
+            if (field.kind == Context::Structures::FieldKind::BYTE) {
+                if (single_value && operand.num_val >= -128 && operand.num_val <= 255) {
+                    field.default_bytes.push_back(static_cast<uint8_t>(operand.num_val));
+                } else {
+                    assembler.report_error("Unsupported or out-of-range operand for DB: " + operand.str_val);
+                }
+            } else if (field.kind == Context::Structures::FieldKind::WORD) {
+                if (single_value && operand.num_val >= -32768 && operand.num_val <= 65535) {
+                    field.default_bytes.push_back(static_cast<uint8_t>(operand.num_val & 0xFF));
+                    field.default_bytes.push_back(static_cast<uint8_t>((operand.num_val >> 8) & 0xFF));
+                } else {
+                    assembler.report_error("Unsupported operand for DW: " + (operand.str_val.empty() ? "unknown" : operand.str_val));
+                }
+            } else {
+                if (single_value) {
+                    int64_t value = operand.num_val;
+                    field.default_bytes.push_back(static_cast<uint8_t>(value & 0xFF));
+                    field.default_bytes.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+                    field.default_bytes.push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
+                    field.default_bytes.push_back(static_cast<uint8_t>((value >> 24) & 0xFF));
+                } else {
+                    assembler.report_error("Unsupported operand for DWORD/DD/DEFD: " + (operand.str_val.empty() ? "unknown" : operand.str_val));
+                }
+            }
+        }
+        void emit_structure_fields(const typename Context::Structures::Definition& definition, const std::string& prefix) {
+            for (const auto& field : definition.fields) {
+                std::string path = prefix + "." + field.name;
+                on_label_definition(path);
+                if (!this->is_assembly_phase())
+                    m_context.structures.current_pass_symbols.insert(path);
+                if (field.kind == Context::Structures::FieldKind::NESTED) {
+                    auto nested_it = m_context.structures.active_definitions.find(field.type_name);
+                    if (nested_it != m_context.structures.active_definitions.end())
+                        emit_structure_fields(nested_it->second, path);
+                } else if (field.kind == Context::Structures::FieldKind::DS || field.kind == Context::Structures::FieldKind::BLOCK) {
+                    std::vector<uint8_t> bytes(static_cast<size_t>(field.size), this->is_assembly_phase() ? field.fill_value : 0);
+                    if (!bytes.empty())
+                        on_assemble(bytes, false);
+                } else {
+                    if (this->is_assembly_phase()) {
+                        std::vector<uint8_t> bytes = field.default_bytes;
+                        if (bytes.size() < static_cast<size_t>(field.size))
+                            bytes.resize(static_cast<size_t>(field.size), 0);
+                        if (!bytes.empty())
+                            on_assemble(bytes, false);
+                    } else {
+                        std::vector<uint8_t> bytes(static_cast<size_t>(field.size), 0);
+                        if (!bytes.empty())
+                            on_assemble(bytes, false);
+                    }
+                }
+            }
+        }
+        bool prune_inactive_structure_symbols() {
+            auto& ctx = m_context;
+            bool removed = false;
+            for (const auto& name : ctx.structures.previous_pass_symbols) {
+                if (ctx.structures.current_pass_symbols.count(name))
+                    continue;
+                auto it = ctx.symbols.map.find(name);
+                if (it != ctx.symbols.map.end()) {
+                    delete it->second;
+                    ctx.symbols.map.erase(it);
+                    removed = true;
+                }
+            }
+            return removed;
+        }
         void clear_symbols() {
             for (auto& symbol_pair : this->m_context.symbols.map) {
                 delete symbol_pair.second;
@@ -3517,12 +3892,15 @@ protected:
 
         virtual void on_initialize() override {
             this->clear_symbols();
+            this->m_context.structures = {};
         }
         virtual void on_pass_begin() override {
             BasePolicy::on_pass_begin();
             m_symbols_stable = true;
         }
         virtual bool on_pass_end() override {
+            if (this->prune_inactive_structure_symbols())
+                m_symbols_stable = false;
             if (!all_used_symbols_defined())
                 m_symbols_stable = false;
             if (m_final_pass_scheduled) { 
@@ -3641,7 +4019,26 @@ protected:
             this->m_context.address.current_logical += size;
             this->m_context.address.current_physical += size;
         }
+        virtual void on_structure_registered(const typename Context::Structures::Definition& definition) override {
+            update_symbol(definition.name, definition.unresolved ? TypedValue{} : TypedValue{Immediate(definition.size)}, definition.unresolved, false, false);
+            this->m_context.structures.current_pass_symbols.insert(definition.name);
+            register_structure_field_symbols(definition, definition.name, false, 0);
+        }
     private:
+        void register_structure_field_symbols(const typename Context::Structures::Definition& definition, const std::string& prefix, bool parent_unresolved, int64_t base_offset) {
+            for (const auto& field : definition.fields) {
+                std::string path = prefix + "." + field.name;
+                bool unresolved = parent_unresolved || field.offset_unresolved;
+                int64_t offset = base_offset + field.offset;
+                update_symbol(path, unresolved ? TypedValue{} : TypedValue{Immediate(offset)}, unresolved, false, false);
+                this->m_context.structures.current_pass_symbols.insert(path);
+                if (field.kind == Context::Structures::FieldKind::NESTED) {
+                    auto nested_it = this->m_context.structures.active_definitions.find(field.type_name);
+                    if (nested_it != this->m_context.structures.active_definitions.end())
+                        register_structure_field_symbols(nested_it->second, path, unresolved, offset);
+                }
+            }
+        }
         void on_const(const std::string& label, const std::string& value, bool redefinable) {
             typename Expressions::Value evaluated_value;
             struct ForbidMemoryAccess {
@@ -3712,6 +4109,7 @@ protected:
         virtual void on_initialize() override {
             this->reset_symbols_index();
             this->m_context.results.listing.clear();
+            this->m_context.structures = {};
         }
         virtual void on_finalize() override {
             this->clear_symbols();
@@ -3815,7 +4213,22 @@ protected:
                 this->m_context.results.listing.push_back({*this->m_context.source.source_location, m_line_start_address, m_current_line_bytes});
             }
         }
+        virtual void on_structure_registered(const typename Context::Structures::Definition& definition) override {
+            update_symbol_index(definition.name);
+            update_structure_field_indices(definition, definition.name);
+        }
     private:
+        void update_structure_field_indices(const typename Context::Structures::Definition& definition, const std::string& prefix) {
+            for (const auto& field : definition.fields) {
+                std::string path = prefix + "." + field.name;
+                update_symbol_index(path);
+                if (field.kind == Context::Structures::FieldKind::NESTED) {
+                    auto nested_it = this->m_context.structures.active_definitions.find(field.type_name);
+                    if (nested_it != this->m_context.structures.active_definitions.end())
+                        update_structure_field_indices(nested_it->second, path);
+                }
+            }
+        }
         std::vector<uint8_t>* m_memory_map = nullptr;
         void verify_label_address(const std::string& label) {
             std::string actual_name = this->get_absolute_symbol_name(label);
@@ -5631,6 +6044,12 @@ protected:
                 m_policy.on_source_line_end();
                 return true;
             }
+            if (m_policy.context().structures.in_definition) {
+                apply_defines();
+                m_policy.on_structure_line(m_tokens);
+                m_policy.on_source_line_end();
+                return true;
+            }
             if (process_macro_definition_structure()) {
                 m_policy.on_source_line_end();
                 return true;
@@ -5647,6 +6066,10 @@ protected:
                     return true;
                 if (process_macro())
                     return true;
+                if (process_structure_constructs()) {
+                    m_policy.on_source_line_end();
+                    return true;
+                }
                 if (process_label())
                     return true;
                 if (process_non_conditional_directives())
@@ -5983,9 +6406,46 @@ protected:
                     return false;
                 if (!m_policy.context().assembler.m_keywords.is_valid_label_name(label_str))
                     m_policy.context().assembler.report_error("Invalid label name: '" + label_str + "'");
+                if (m_tokens.count() >= 2) {
+                    const std::string& type_raw = m_tokens[1].original();
+                    const std::string& type_upper = m_tokens[1].upper();
+                    bool type_candidate = !m_policy.context().assembler.m_keywords.is_mnemonic(type_upper) &&
+                        !m_policy.context().assembler.m_keywords.is_directive(type_upper) &&
+                        !m_policy.context().assembler.m_keywords.is_register(type_upper) &&
+                        m_policy.context().assembler.m_keywords.is_valid_label_name(type_raw) &&
+                        type_upper != "STRUCT" && type_upper != "ENDS";
+                    if (type_candidate) {
+                        std::string extra;
+                        for (size_t i = 2; i < m_tokens.count(); ++i) {
+                            if (i > 2)
+                                extra += " ";
+                            extra += m_tokens[i].original();
+                        }
+                        m_policy.on_structure_instance(label_str, type_raw, m_tokens.count() > 2, extra);
+                        m_policy.on_source_line_end();
+                        return true;
+                    }
+                }
                 m_policy.on_label_definition(label_str);
                 m_tokens.remove(0);
                 return m_tokens.count() == 0;
+            }
+            return false;
+        }
+        bool process_structure_constructs() {
+            if (m_tokens.count() >= 2 && m_tokens[1].upper() == "STRUCT" &&
+                m_policy.context().assembler.m_keywords.is_valid_label_name(m_tokens[0].original())) {
+                if (m_tokens.count() != 2)
+                    m_policy.context().assembler.report_error("Only field declarations are allowed inside STRUCT '" + m_tokens[0].original() + "'.");
+                m_policy.on_structure_begin(m_tokens[0].original());
+                return true;
+            }
+            if (m_tokens.count() >= 2 && m_tokens[1].upper() == "ENDS" &&
+                m_policy.context().assembler.m_keywords.is_valid_label_name(m_tokens[0].original())) {
+                if (m_tokens.count() != 2)
+                    m_policy.context().assembler.report_error("Only field declarations are allowed inside STRUCT '" + m_tokens[0].original() + "'.");
+                m_policy.on_structure_end(m_tokens[0].original());
+                return true;
             }
             return false;
         }

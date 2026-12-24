@@ -1432,3 +1432,216 @@ TEST_CASE(SymbolInfoKeepsTypedValuesAndSourceCompatibility) {
     int64_t legacy_value = legacy.value;
     CHECK_TEST(legacy_value == 7, "SymbolInfo.value remains integer for existing consumers");
 }
+
+TEST_CASE(StructureFieldSymbolsAndSizes) {
+    auto program = compile_order_program(R"(
+        Point STRUCT
+            x BYTE 1
+            y WORD 2
+        Point ENDS
+        Sprite STRUCT
+            pos Point
+            hp  BYTE 100
+        Sprite ENDS
+    )");
+    CHECK_TEST(program.success, "structure definition program compiles");
+    CHECK_TEST(has_order_symbol(program, "Point", 3, false), "structure size symbol");
+    CHECK_TEST(has_order_symbol(program, "Point.x", 0, false), "first field offset");
+    CHECK_TEST(has_order_symbol(program, "Point.y", 1, false), "word field offset");
+    CHECK_TEST(has_order_symbol(program, "Sprite", 4, false), "nested structure size");
+    CHECK_TEST(has_order_symbol(program, "Sprite.pos", 0, false), "nested field offset");
+    CHECK_TEST(has_order_symbol(program, "Sprite.pos.x", 0, false), "nested inner first offset");
+    CHECK_TEST(has_order_symbol(program, "Sprite.pos.y", 1, false), "nested inner second offset");
+    CHECK_TEST(has_order_symbol(program, "Sprite.hp", 3, false), "field after nested structure");
+    auto block_fields = compile_order_program(R"(
+        All STRUCT
+            a BYTE
+            b WORD
+            c DWORD
+            d DS 4, 0xAA
+            e BLOCK 3
+        All ENDS
+    )");
+    CHECK_TEST(block_fields.success, "structure with block fields compiles");
+    CHECK_TEST(has_order_symbol(block_fields, "All", 14, false), "structure size with block fields");
+    CHECK_TEST(has_order_symbol(block_fields, "All.a", 0, false), "byte field offset");
+    CHECK_TEST(has_order_symbol(block_fields, "All.b", 1, false), "word field offset unaligned");
+    CHECK_TEST(has_order_symbol(block_fields, "All.c", 3, false), "dword field offset unaligned");
+    CHECK_TEST(has_order_symbol(block_fields, "All.d", 7, false), "DS field offset");
+    CHECK_TEST(has_order_symbol(block_fields, "All.e", 11, false), "BLOCK field offset");
+}
+
+TEST_CASE(StructureInstancesLabelsAndLocalLabel) {
+    auto program = compile_order_program(R"(
+        ORG 0x100
+        Point STRUCT
+            x BYTE 1
+            y WORD 2
+        Point ENDS
+        Sprite STRUCT
+            pos Point
+            hp  BYTE 100
+        Sprite ENDS
+        player Sprite
+        .loop:
+            NOP
+        player2: Sprite
+            LD HL, player.loop
+            LD BC, player2.hp
+    )");
+    CHECK_TEST(program.success, "structure instances program compiles");
+    std::vector<uint8_t> expected = {
+        0x01, 0x02, 0x00, 0x64,
+        0x00,
+        0x01, 0x02, 0x00, 0x64,
+        0x21, 0x04, 0x01,
+        0x01, 0x08, 0x01
+    };
+    CHECK_TEST(program.bytes == expected, "structure instance defaults and labels produce expected bytes");
+    CHECK_TEST(has_order_symbol(program, "player", 0x100, true), "instance label");
+    CHECK_TEST(has_order_symbol(program, "player.pos", 0x100, true), "instance nested field label");
+    CHECK_TEST(has_order_symbol(program, "player.pos.x", 0x100, true), "instance inner first label");
+    CHECK_TEST(has_order_symbol(program, "player.pos.y", 0x101, true), "instance inner second label");
+    CHECK_TEST(has_order_symbol(program, "player.hp", 0x103, true), "instance field label");
+    CHECK_TEST(has_order_symbol(program, "player.loop", 0x104, true), "local label belongs to instance");
+    CHECK_TEST(has_order_symbol(program, "player2", 0x105, true), "colon form instance label");
+    CHECK_TEST(has_order_symbol(program, "player2.pos.x", 0x105, true), "colon form nested label");
+    CHECK_TEST(has_order_symbol(program, "player2.pos.y", 0x106, true), "colon form nested inner label");
+    CHECK_TEST(has_order_symbol(program, "player2.hp", 0x108, true), "colon form field label");
+}
+
+TEST_CASE(StructureDefaultsAndForwardReferences) {
+    auto program = compile_order_program(R"(
+        ORG 0x200
+        Point STRUCT
+            x BYTE LATER
+            y WORD LATER * 2
+            z DWORD LATER + 0x10000
+        Point ENDS
+        data Point
+        LATER EQU 5
+    )");
+    CHECK_TEST(program.success, "structure forward default program compiles");
+    std::vector<uint8_t> expected = {0x05, 0x0A, 0x00, 0x05, 0x00, 0x01, 0x00};
+    CHECK_TEST(program.bytes == expected, "forward default expressions emit resolved bytes");
+    CHECK_TEST(has_order_symbol(program, "data", 0x200, true), "default instance label");
+    CHECK_TEST(has_order_symbol(program, "data.x", 0x200, true), "default instance byte field label");
+    CHECK_TEST(has_order_symbol(program, "data.y", 0x201, true), "default instance word field label");
+    CHECK_TEST(has_order_symbol(program, "data.z", 0x203, true), "default instance dword field label");
+    ASSERT_CODE("VALUE SET 7\nSt STRUCT\n x BYTE VALUE\nSt ENDS\nVALUE SET 9\ninst St", {0x07});
+}
+
+TEST_CASE(StructureForwardConstantsInExpressions) {
+    ASSERT_CODE(R"(
+        LD A, St
+        LD B, St.x
+        LD C, St.y
+        St STRUCT
+            x BYTE 1
+            y WORD 2
+        St ENDS
+    )", {0x3E, 0x03, 0x06, 0x00, 0x0E, 0x01});
+}
+
+TEST_CASE(StructureConditionalDefinitions) {
+    auto skipped = compile_order_program(R"(
+        IF 0
+        Hidden STRUCT
+            x NO_SUCH_TYPE 5
+        Hidden ENDS
+        ENDIF
+        NOP
+    )");
+    CHECK_TEST(skipped.success && skipped.bytes == std::vector<uint8_t>{0x00}, "structure in inactive IF branch is ignored");
+
+    auto true_branch = compile_order_program(R"(
+        IF LATER
+        St STRUCT
+            x BYTE 1
+        St ENDS
+        ELSE
+        St STRUCT
+            y WORD 2
+        St ENDS
+        ENDIF
+        inst St
+        LATER EQU 1
+    )");
+    CHECK_TEST(true_branch.success && true_branch.bytes == std::vector<uint8_t>{0x01}, "later IF condition selects IF branch structure");
+    CHECK_TEST(has_order_symbol(true_branch, "St", 1, false), "IF branch structure size symbol");
+    CHECK_TEST(has_order_symbol(true_branch, "St.x", 0, false), "IF branch field symbol");
+    CHECK_TEST(has_order_symbol(true_branch, "inst.x", 0, true), "IF branch instance field label");
+    CHECK_TEST(true_branch.symbols.count("St.y") == 0, "ELSE branch field symbol removed");
+    CHECK_TEST(true_branch.symbols.count("inst.y") == 0, "ELSE branch instance label removed");
+
+    auto false_branch = compile_order_program(R"(
+        IF LATER
+        St STRUCT
+            x BYTE 1
+        St ENDS
+        ELSE
+        St STRUCT
+            y WORD 2
+        St ENDS
+        ENDIF
+        inst St
+        LATER EQU 0
+    )");
+    CHECK_TEST(false_branch.success && false_branch.bytes == std::vector<uint8_t>{0x02, 0x00}, "later IF false condition selects ELSE branch structure");
+    CHECK_TEST(has_order_symbol(false_branch, "St", 2, false), "ELSE branch structure size symbol");
+    CHECK_TEST(has_order_symbol(false_branch, "St.y", 0, false), "ELSE branch field symbol");
+    CHECK_TEST(has_order_symbol(false_branch, "inst.y", 0, true), "ELSE branch instance field label");
+    CHECK_TEST(false_branch.symbols.count("St.x") == 0, "IF branch field symbol absent");
+    CHECK_TEST(false_branch.symbols.count("inst.x") == 0, "IF branch instance label absent");
+}
+
+TEST_CASE(StructureDefinitionErrors) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n a St\nSt ENDS", "Structure 'St' cannot contain itself.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n a Pt\nSt ENDS\nPt STRUCT\n x BYTE\nPt ENDS", "Structure type 'Pt' used before its definition.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("inst Pt\nPt STRUCT\n x BYTE\nPt ENDS", "Structure type 'Pt' used before its definition.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\n x WORD\nSt ENDS", "Duplicate structure field: St.x");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\nSt STRUCT\n y BYTE\nSt ENDS", "Duplicate structure definition: St");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n a Missing\nSt ENDS", "Unknown structure type: Missing");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("inst Missing", "Unknown structure type: Missing");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("Other ENDS", "ENDS without STRUCT.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nOther ENDS", "ENDS name 'Other' does not match current structure 'St'.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE", "Unterminated STRUCT block (missing ENDS).");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n NOP\nSt ENDS", "Only field declarations are allowed inside STRUCT 'St'.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n LD A, 5\nSt ENDS", "Only field declarations are allowed inside STRUCT 'St'.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n LD BYTE 1\nSt ENDS", "Only field declarations are allowed inside STRUCT 'St'.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n 1bad BYTE\nSt ENDS", "Only field declarations are allowed inside STRUCT 'St'.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("M MACRO\n NOP\nENDM\nSt STRUCT\n M arg\nSt ENDS", "Only field declarations are allowed inside STRUCT 'St'.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("IF 0\nHidden STRUCT\n x BYTE 1\nHidden ENDS\nENDIF\ninst Hidden", "Unknown structure type: Hidden");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\n.local St", "Structure instance cannot use a local label: '.local'.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\ninst St 5", "Structure instance values are not supported: 5");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\nSt", "Duplicate symbol definition: St");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\nplayers St[3]", "Unknown mnemonic: ST[3]");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\nU UNION\n x BYTE\nU ENDS", "Unknown structure type: UNION");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("M MACRO\nSt STRUCT\n x BYTE\nSt ENDS\nENDM\nM", "Structure definitions are not supported inside a macro.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("REPT 1\nSt STRUCT\n x BYTE\nSt ENDS\nENDR", "Structure definitions are not supported inside a loop.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("Outer PROC\nLOCAL Inner\nInner STRUCT\n x BYTE\nInner ENDS\nENDP", "Structures in PROC with local names are not supported.");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("Outer PROC\nLOCAL x\nSt STRUCT\n a BYTE\nSt ENDS\nENDP", "Structures in PROC with local names are not supported.");
+}
+
+TEST_CASE(StructureKeywordCompatibilityLabels) {
+    ASSERT_CODE(R"(
+        ORG 0x10
+        STRUCT:
+            NOP
+        ENDS:
+            NOP
+            LD A, STRUCT
+            LD B, ENDS
+            LD HL, ENDS
+            JP STRUCT
+    )", {0x00, 0x00, 0x3E, 0x10, 0x06, 0x11, 0x21, 0x11, 0x00, 0xC3, 0x10, 0x00});
+    ASSERT_CODE(R"(
+        ORG 0x30
+        STRUCT
+            NOP
+        ENDS
+            NOP
+            LD A, STRUCT
+            LD B, ENDS
+    )", {0x00, 0x00, 0x3E, 0x30, 0x06, 0x31});
+}
