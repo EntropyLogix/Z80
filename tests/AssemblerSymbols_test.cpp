@@ -1611,8 +1611,8 @@ TEST_CASE(StructureConditionalDefinitions) {
     CHECK_TEST(has_order_symbol(true_branch, "St", 1, false), "IF branch structure size symbol");
     CHECK_TEST(has_order_symbol(true_branch, "St.x", 0, false), "IF branch field symbol");
     CHECK_TEST(has_order_symbol(true_branch, "inst.x", 0, true), "IF branch instance field label");
-    CHECK_TEST(true_branch.symbols.count("St.y") == 0, "ELSE branch field symbol removed");
-    CHECK_TEST(true_branch.symbols.count("inst.y") == 0, "ELSE branch instance label removed");
+    CHECK_TEST(has_order_symbol(true_branch, "St.y", 0, false), "ELSE branch field symbol keeps last known value");
+    CHECK_TEST(has_order_symbol(true_branch, "inst.y", 0, true), "ELSE branch instance label keeps last known value");
 
     auto false_branch = compile_order_program(R"(
         IF LATER
@@ -1635,6 +1635,117 @@ TEST_CASE(StructureConditionalDefinitions) {
     CHECK_TEST(false_branch.symbols.count("inst.x") == 0, "IF branch instance label absent");
 }
 
+TEST_CASE(StructureConditionalErrorsOnlyInAssemblyPhase) {
+    auto instance = compile_order_program(R"(
+        IF DEBUG
+        P1 STRUCT
+            x1 BYTE 1
+        P1 ENDS
+        ENDIF
+        i1 P1
+        DB 9
+        DEBUG EQU 1
+    )");
+    CHECK_TEST(instance.success && instance.bytes == std::vector<uint8_t>{0x01, 0x09}, "conditional structure instance resolves when condition becomes true");
+    CHECK_TEST(has_order_symbol(instance, "i1", 0, true), "conditional instance label address");
+    CHECK_TEST(has_order_symbol(instance, "i1.x1", 0, true), "conditional instance field label");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
+        IF DEBUG
+        P1 STRUCT
+            x1 BYTE 1
+        P1 ENDS
+        ENDIF
+        i1 P1
+        DB 9
+        DEBUG EQU 0
+    )", "Unknown structure type: P1");
+
+    auto nested = compile_order_program(R"(
+        IF DEBUG
+        P1 STRUCT
+            x1 BYTE 1
+        P1 ENDS
+        ENDIF
+        P2 STRUCT
+            p1 P1
+        P2 ENDS
+        i2 P2
+        DEBUG EQU 1
+    )");
+    CHECK_TEST(nested.success && nested.bytes == std::vector<uint8_t>{0x01}, "conditional nested field resolves when condition becomes true");
+    CHECK_TEST(has_order_symbol(nested, "P2.p1", 0, false), "conditional nested field offset");
+    CHECK_TEST(has_order_symbol(nested, "i2.p1.x1", 0, true), "conditional nested instance field label");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
+        IF DEBUG
+        P1 STRUCT
+            x1 BYTE 1
+        P1 ENDS
+        ENDIF
+        P2 STRUCT
+            p1 P1
+        P2 ENDS
+        i2 P2
+        DEBUG EQU 0
+    )", "Unknown structure type: P1");
+
+    auto duplicate = compile_order_program(R"(
+        IF DEBUG
+        P1 STRUCT
+            x BYTE 1
+        P1 ENDS
+        ENDIF
+        P1 STRUCT
+            y BYTE 2
+        P1 ENDS
+        DEBUG EQU 0
+    )");
+    CHECK_TEST(duplicate.success && duplicate.bytes.empty(), "conditional duplicate structure stays inactive");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
+        IF DEBUG
+        P1 STRUCT
+            x BYTE 1
+        P1 ENDS
+        ENDIF
+        P1 STRUCT
+            y BYTE 2
+        P1 ENDS
+        DEBUG EQU 1
+    )", "Duplicate structure definition: P1");
+
+    auto used_before = compile_order_program(R"(
+        IF DEBUG
+        P2 STRUCT
+            p1 P1
+        P2 ENDS
+        ENDIF
+        P1 STRUCT
+            x BYTE 1
+        P1 ENDS
+        DEBUG EQU 0
+    )");
+    CHECK_TEST(used_before.success && used_before.bytes.empty(), "conditional used-before field stays inactive");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE(R"(
+        IF DEBUG
+        P2 STRUCT
+            p1 P1
+        P2 ENDS
+        ENDIF
+        P1 STRUCT
+            x BYTE 1
+        P1 ENDS
+        DEBUG EQU 1
+    )", "Structure type 'P1' used before its definition.");
+}
+
+TEST_CASE(StructureInstanceDetectionMatchesOldSyntax) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("start: XROR A", "Unknown mnemonic: XROR");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("L1: FOO 5", "Unknown mnemonic: FOO");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("L1 FOO", "Unknown mnemonic: FOO");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("M MACRO\n NOP\nENDM\nL1: M", "Unknown mnemonic: M");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("M MACRO\n NOP\nENDM\nL1 M", "Unknown mnemonic: M");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("inst Missing", "Unknown mnemonic: MISSING");
+}
+
 TEST_CASE(StructureDefinitionErrors) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n a St\nSt ENDS", "Structure 'St' cannot contain itself.");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n a Pt\nSt ENDS\nPt STRUCT\n x BYTE\nPt ENDS", "Structure type 'Pt' used before its definition.");
@@ -1642,7 +1753,7 @@ TEST_CASE(StructureDefinitionErrors) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\n x WORD\nSt ENDS", "Duplicate structure field: St.x");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\nSt STRUCT\n y BYTE\nSt ENDS", "Duplicate structure definition: St");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n a Missing\nSt ENDS", "Unknown structure type: Missing");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("inst Missing", "Unknown structure type: Missing");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("inst Missing", "Unknown mnemonic: MISSING");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("Other ENDS", "ENDS without STRUCT.");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nOther ENDS", "ENDS name 'Other' does not match current structure 'St'.");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE", "Unterminated STRUCT block (missing ENDS).");
@@ -1656,7 +1767,7 @@ TEST_CASE(StructureDefinitionErrors) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\ninst St 5", "Structure instance values are not supported: 5");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\nSt", "Duplicate symbol definition: St");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\nplayers St[3]", "Unknown mnemonic: ST[3]");
-    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\nU UNION\n x BYTE\nU ENDS", "Unknown structure type: UNION");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("St STRUCT\n x BYTE\nSt ENDS\nU UNION\n x BYTE\nU ENDS", "Unknown mnemonic: UNION");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("M MACRO\nSt STRUCT\n x BYTE\nSt ENDS\nENDM\nM", "Structure definitions are not supported inside a macro.");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("REPT 1\nSt STRUCT\n x BYTE\nSt ENDS\nENDR", "Structure definitions are not supported inside a loop.");
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("Outer PROC\nLOCAL Inner\nInner STRUCT\n x BYTE\nInner ENDS\nENDP", "Structures in PROC with local names are not supported.");

@@ -1149,8 +1149,6 @@ protected:
             Definition current_definition;
             bool in_definition = false;
             std::string current_name;
-            std::set<std::string> current_pass_symbols;
-            std::set<std::string> previous_pass_symbols;
         } structures;
         struct Macros {
             struct Macro {
@@ -2829,8 +2827,6 @@ protected:
             m_context.structures.current_definition = {};
             m_context.structures.in_definition = false;
             m_context.structures.current_name.clear();
-            m_context.structures.current_pass_symbols.clear();
-            m_context.structures.previous_pass_symbols.clear();
         }
         virtual void on_finalize() override {
             if (m_context.macros.in_expansion)
@@ -2878,8 +2874,6 @@ protected:
             m_context.prev_jump_targets = std::move(m_context.jump_targets);
             m_context.jump_targets.clear();
             m_context.source.end_reached = false;
-            m_context.structures.previous_pass_symbols = m_context.structures.current_pass_symbols;
-            m_context.structures.current_pass_symbols.clear();
             m_context.structures.active_definitions.clear();
             m_context.structures.current_definition = {};
             m_context.structures.in_definition = false;
@@ -3456,7 +3450,7 @@ protected:
                 ctx.assembler.report_error("Invalid label name: '" + name + "'");
             if (!ctx.symbols.scope_stack.empty() && !ctx.symbols.scope_stack.back().local_symbols.empty())
                 ctx.assembler.report_error("Structures in PROC with local names are not supported.");
-            if (ctx.structures.active_definitions.count(name))
+            if (this->is_assembly_phase() && ctx.structures.active_definitions.count(name))
                 ctx.assembler.report_error("Duplicate structure definition: " + name);
             ctx.structures.in_definition = true;
             ctx.structures.current_name = name;
@@ -3582,6 +3576,8 @@ protected:
                     ctx.assembler.report_error("Structure '" + current + "' cannot contain itself.");
                 auto definition_it = ctx.structures.active_definitions.find(type_raw);
                 if (definition_it == ctx.structures.active_definitions.end()) {
+                    if (!this->is_assembly_phase())
+                        return;
                     if (has_future_structure_definition(type_raw))
                         ctx.assembler.report_error("Structure type '" + type_raw + "' used before its definition.");
                     else
@@ -3605,11 +3601,13 @@ protected:
         }
         virtual void on_structure_instance(const std::string& label, const std::string& type_name, bool has_extra, const std::string& extra) override {
             auto& ctx = m_context;
+            auto definition_it = ctx.structures.active_definitions.find(type_name);
+            if (!this->is_assembly_phase() && definition_it == ctx.structures.active_definitions.end())
+                return;
             if (!label.empty() && label[0] == '.')
                 ctx.assembler.report_error("Structure instance cannot use a local label: '" + label + "'.");
             if (!ctx.symbols.scope_stack.empty() && !ctx.symbols.scope_stack.back().local_symbols.empty())
                 ctx.assembler.report_error("Structures in PROC with local names are not supported.");
-            auto definition_it = ctx.structures.active_definitions.find(type_name);
             if (definition_it == ctx.structures.active_definitions.end()) {
                 if (has_future_structure_definition(type_name))
                     ctx.assembler.report_error("Structure type '" + type_name + "' used before its definition.");
@@ -3619,8 +3617,6 @@ protected:
             if (has_extra)
                 ctx.assembler.report_error("Structure instance values are not supported: " + extra);
             on_label_definition(label);
-            if (!this->is_assembly_phase())
-                ctx.structures.current_pass_symbols.insert(label);
             emit_structure_fields(definition_it->second, label);
             ctx.symbols.last_global_label = label;
         }
@@ -3643,9 +3639,12 @@ protected:
             }
             definition.size = offset;
             definition.unresolved = unresolved;
-            auto& stored = ctx.structures.active_definitions[definition.name];
-            stored = definition;
-            on_structure_registered(stored);
+            bool duplicate_in_symbols_phase = !this->is_assembly_phase() && ctx.structures.active_definitions.count(definition.name) != 0;
+            if (!duplicate_in_symbols_phase) {
+                auto& stored = ctx.structures.active_definitions[definition.name];
+                stored = definition;
+                on_structure_registered(stored);
+            }
             ctx.structures.in_definition = false;
             ctx.structures.current_name.clear();
             ctx.structures.current_definition = {};
@@ -3701,8 +3700,6 @@ protected:
             for (const auto& field : definition.fields) {
                 std::string path = prefix + "." + field.name;
                 on_label_definition(path);
-                if (!this->is_assembly_phase())
-                    m_context.structures.current_pass_symbols.insert(path);
                 if (field.kind == Context::Structures::FieldKind::NESTED) {
                     auto nested_it = m_context.structures.active_definitions.find(field.type_name);
                     if (nested_it != m_context.structures.active_definitions.end())
@@ -3725,21 +3722,6 @@ protected:
                     }
                 }
             }
-        }
-        bool prune_inactive_structure_symbols() {
-            auto& ctx = m_context;
-            bool removed = false;
-            for (const auto& name : ctx.structures.previous_pass_symbols) {
-                if (ctx.structures.current_pass_symbols.count(name))
-                    continue;
-                auto it = ctx.symbols.map.find(name);
-                if (it != ctx.symbols.map.end()) {
-                    delete it->second;
-                    ctx.symbols.map.erase(it);
-                    removed = true;
-                }
-            }
-            return removed;
         }
         void clear_symbols() {
             for (auto& symbol_pair : this->m_context.symbols.map) {
@@ -3902,8 +3884,6 @@ protected:
             m_symbols_stable = true;
         }
         virtual bool on_pass_end() override {
-            if (this->prune_inactive_structure_symbols())
-                m_symbols_stable = false;
             if (!all_used_symbols_defined())
                 m_symbols_stable = false;
             if (m_final_pass_scheduled) { 
@@ -4024,7 +4004,6 @@ protected:
         }
         virtual void on_structure_registered(const typename Context::Structures::Definition& definition) override {
             update_symbol(definition.name, definition.unresolved ? TypedValue{} : TypedValue{Immediate(definition.size)}, definition.unresolved, false, false);
-            this->m_context.structures.current_pass_symbols.insert(definition.name);
             register_structure_field_symbols(definition, definition.name, false, 0);
         }
     private:
@@ -4034,7 +4013,6 @@ protected:
                 bool unresolved = parent_unresolved || field.offset_unresolved;
                 int64_t offset = base_offset + field.offset;
                 update_symbol(path, unresolved ? TypedValue{} : TypedValue{Immediate(offset)}, unresolved, false, false);
-                this->m_context.structures.current_pass_symbols.insert(path);
                 if (field.kind == Context::Structures::FieldKind::NESTED) {
                     auto nested_it = this->m_context.structures.active_definitions.find(field.type_name);
                     if (nested_it != this->m_context.structures.active_definitions.end())
@@ -6418,6 +6396,7 @@ protected:
                         !m_policy.context().assembler.m_keywords.is_register(type_upper) &&
                         m_policy.context().assembler.m_keywords.is_valid_label_name(type_raw) &&
                         type_upper != "STRUCT" && type_upper != "ENDS";
+                    type_candidate = type_candidate && has_structure_definition_in_source(type_raw);
                     if (type_candidate) {
                         std::string extra;
                         for (size_t i = 2; i < m_tokens.count(); ++i) {
@@ -6433,6 +6412,18 @@ protected:
                 m_policy.on_label_definition(label_str);
                 m_tokens.remove(0);
                 return m_tokens.count() == 0;
+            }
+            return false;
+        }
+        bool has_structure_definition_in_source(const std::string& name) const {
+            const auto& ctx = m_policy.context();
+            for (const auto& line : ctx.source.lines) {
+                typename Strings::Tokens tokens;
+                tokens.process(line.content);
+                if (tokens.count() >= 2 && tokens[1].upper() == "STRUCT" &&
+                    tokens[0].original() == name &&
+                    ctx.assembler.m_keywords.is_valid_label_name(tokens[0].original()))
+                    return true;
             }
             return false;
         }
