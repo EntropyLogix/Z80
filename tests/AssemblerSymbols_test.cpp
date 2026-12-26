@@ -1483,6 +1483,23 @@ TEST_CASE(IfdefAndIfndefSeeOnlySymbolsDefinedAboveInSamePass) {
     CHECK_TEST(has_order_symbol(included, "p.y", 0x8001, true), "instance field p.y is at 8001");
 }
 
+TEST_CASE(DefinedUsesSameRuleAsIfdef) {
+    ASSERT_CODE("    ORG 0x8000\n    DB DEFINED(\"LATER\")\nLATER EQU 1", {0x00});
+    ASSERT_CODE("    ORG 0x8000\nLATER EQU 1\n    DB DEFINED(\"LATER\")", {0x01});
+
+    ASSERT_CODE("ABOVE EQU 1\nDB DEFINED(\"ABOVE\")\nIFDEF ABOVE\nDB 1\nELSE\nDB 0\nENDIF", {0x01, 0x01});
+    ASSERT_CODE("ABOVE: NOP\nDB DEFINED(\"ABOVE\")\nIFDEF ABOVE\nDB 1\nELSE\nDB 0\nENDIF", {0x00, 0x01, 0x01});
+
+    ASSERT_CODE("DB DEFINED(\"LATER\")\nIFDEF LATER\nDB 1\nELSE\nDB 0\nENDIF\nLATER EQU 1", {0x00, 0x00});
+    ASSERT_CODE("DB DEFINED(\"LATER\")\nIFDEF LATER\nDB 1\nELSE\nDB 0\nENDIF\nLATER: NOP", {0x00, 0x00, 0x00});
+
+    ASSERT_CODE("DEFINE KEY 1\nDB DEFINED(\"KEY\")\nIFDEF KEY\nDB 1\nELSE\nDB 0\nENDIF", {0x01, 0x01});
+
+    ASSERT_CODE("IF 0\nHIDDEN EQU 1\nENDIF\nDB DEFINED(\"HIDDEN\")\nIFDEF HIDDEN\nDB 1\nELSE\nDB 0\nENDIF", {0x00, 0x00});
+
+    ASSERT_CODE("IF DEFINED(\"LATER\")\nDB 1\nELSE\nDB 0\nENDIF\nLATER EQU 1", {0x00});
+}
+
 TEST_CASE(SymbolInfoKeepsTypedValuesAndSourceCompatibility) {
     auto program = compile_order_program(
         "INT EQU 42\n"

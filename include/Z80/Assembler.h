@@ -93,6 +93,7 @@
 //
 //   Operator Details:
 //   - +  : Adds numbers or concatenates strings. Single-char strings are treated as ASCII codes in numeric context.
+//   - DEFINED("X") : 1 if X is defined above in the same pass or by DEFINE, as for IFDEF; otherwise 0.
 //
 // Functions:
 //   The assembler supports a wide range of built-in functions for compile-time calculations.
@@ -1890,10 +1891,8 @@ protected:
              if (args[0].type != Value::Type::STRING)
                 ctx.assembler.report_error("Argument to DEFINED must be a symbol name.");
             const std::string& symbol_name = args[0].s_val;
-            int64_t dummy;
-            if (ctx.defines.map.count(symbol_name) || (ctx.current_phase && ctx.current_phase->on_symbol_resolve(symbol_name, dummy)))
-                return Value{Value::Type::IMMEDIATE, 1};
-            return Value{Value::Type::IMMEDIATE, 0};
+            bool defined = ctx.current_phase ? ctx.current_phase->is_defined_above_in_current_pass(symbol_name) : ctx.defines.map.count(symbol_name) > 0;
+            return Value{Value::Type::IMMEDIATE, defined ? 1 : 0};
         }
         static Value op_mul(Context& ctx, const std::vector<Value>& args) {
             Immediate v2 = get_numeric_value(ctx, args[1], "*");
@@ -2750,6 +2749,7 @@ protected:
             out_value = {Expressions::Value::Type::IMMEDIATE, numeric_value};
             return true;
         }
+        virtual bool is_defined_above_in_current_pass(const std::string& symbol) = 0;
         virtual void on_label_definition(const std::string& label) = 0;
         virtual void on_equ_directive(const std::string& label, const std::string& value) = 0;
         virtual void on_set_directive(const std::string& label, const std::string& value) = 0;
@@ -3729,7 +3729,7 @@ protected:
                     symbol->index = -1;
             }
         }
-        bool is_defined_above_in_current_pass(const std::string& symbol) {
+        virtual bool is_defined_above_in_current_pass(const std::string& symbol) override {
             if (m_context.defines.map.count(symbol))
                 return true;
             int64_t special_value;
