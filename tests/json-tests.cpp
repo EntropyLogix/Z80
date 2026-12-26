@@ -118,8 +118,10 @@ bool check_final_state(Z80TestProcessor& cpu, const nlohmann::json& test_case, c
             uint16_t addr = ram_entry[0];
             uint8_t expected_val = ram_entry[1];
             uint8_t actual_val = cpu.get_bus()->peek(addr);
-            if (actual_val != expected_val && show_details) {
-                std::cout << RED_TEXT << "FAIL: " << RESET_TEXT << test_name << " (" << full_test_name << ") - RAM[0x" << std::hex << addr << "] | Expected: 0x" << (int)expected_val << ", Got: 0x" << (int)actual_val << std::dec << std::endl;
+            if (actual_val != expected_val) {
+                if (show_details) {
+                    std::cout << RED_TEXT << "FAIL: " << RESET_TEXT << test_name << " (" << full_test_name << ") - RAM[0x" << std::hex << addr << "] | Expected: 0x" << (int)expected_val << ", Got: 0x" << (int)actual_val << std::dec << std::endl;
+                }
                 pass = false;
             }
         }
