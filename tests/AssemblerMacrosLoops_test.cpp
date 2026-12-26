@@ -322,6 +322,69 @@ TEST_CASE(MacroEndmNameValidation) {
     )", "ENDM name 'OtherName' does not match current macro 'MyMacro'.");
 }
 
+namespace {
+std::string first_error_line(Z80::Assembler<Z80::StandardBus>& assembler, MockFileProvider& files, const std::string& code) {
+    files.add_source("main.asm", code);
+    files.add_source("open_macro.asm", "X MACRO\n NOP\n");
+    files.add_source("open_comment.asm", "NOP /* open\n");
+    try {
+        assembler.compile("main.asm", 0x8000);
+    } catch (const std::runtime_error& e) {
+        const std::string message = e.what();
+        return message.substr(0, message.find('\n'));
+    } catch (const std::exception& e) {
+        return std::string("not a runtime_error: ") + e.what();
+    }
+    return "no error";
+}
+
+void ASSERT_UNTERMINATED_BLOCK_ERROR(const std::string& code, const std::string& expected) {
+    const std::vector<std::string> earlier_programs = {
+        "",
+        "L1: NOP\nM MACRO\n    REPT 2\n    DB 1\n    ENDR\n    ENDM\n    M\n",
+        "L1: NOP\nM MACRO\n    REPT 2\n    DB 1/0\n    ENDR\n    ENDM\n    M\n",
+    };
+    for (const auto& earlier : earlier_programs) {
+        Z80::StandardBus bus;
+        MockFileProvider files;
+        Z80::Assembler<Z80::StandardBus> assembler(&bus, &files);
+        if (!earlier.empty())
+            first_error_line(assembler, files, earlier);
+        const std::string error = first_error_line(assembler, files, code);
+        CHECK_TEST(error == expected, "Unterminated block:\n" + code + "\n---\nafter:\n" + earlier + "\n---\nexpected: " + expected + "\ngot: " + error);
+    }
+}
+}
+
+TEST_CASE(UnterminatedBlockReportsRuntimeErrorWithLine) {
+    ASSERT_UNTERMINATED_BLOCK_ERROR("M MACRO\n NOP", "main.asm:2: error: Unterminated macro definition at end of file.");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("NOP\nM MACRO\n NOP\n", "main.asm:3: error: Unterminated macro definition at end of file.");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("M MACRO ; open\n NOP ; body", "main.asm:2: error: Unterminated macro definition at end of file.");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("M MACRO\n REPT 2\n", "main.asm:2: error: Unterminated macro definition at end of file.");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("IF 1\nM MACRO\n NOP", "main.asm:3: error: Unterminated macro definition at end of file.");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("IF 0\nM MACRO\n NOP\n", "main.asm:3: error: Unterminated macro definition at end of file.");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("REPT 2\nM MACRO\n NOP", "main.asm:3: error: Unterminated macro definition at end of file.");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("M MACRO\n NOP\nENDM\nN MACRO\n M", "main.asm:5: error: Unterminated macro definition at end of file.");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("M MACRO\n NOP\nENDM\n M\nM MACRO\n", "main.asm:5: error: Unterminated macro definition at end of file.");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("INCLUDE \"open_macro.asm\"\nNOP", "open_macro.asm:2: error: Unterminated macro definition at end of file.");
+
+    ASSERT_UNTERMINATED_BLOCK_ERROR("REPT 2\nNOP", "main.asm:2: error: Unterminated REPT block (missing ENDR).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("REPT 0\nNOP", "main.asm:2: error: Unterminated REPT block (missing ENDR).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("REPT 2\nEXITR\nNOP", "main.asm:3: error: Unterminated REPT block (missing ENDR).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("WHILE 1\nNOP", "main.asm:2: error: Unterminated WHILE block (missing ENDW).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("WHILE 0\nNOP", "main.asm:2: error: Unterminated WHILE block (missing ENDW).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("WHILE 1\nEXITW\nNOP", "main.asm:3: error: Unterminated WHILE block (missing ENDW).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("IF 1\nNOP", "main.asm:2: error: Unterminated conditional compilation block (missing ENDIF).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("IF 0\nNOP", "main.asm:2: error: Unterminated conditional compilation block (missing ENDIF).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("M MACRO\n IF 1\n ENDM\n M", "main.asm:4: error: Unterminated conditional compilation block (missing ENDIF).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("M MACRO\n REPT 2\n ENDM\n M", "main.asm:4: error: Unterminated REPT block (missing ENDR).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("M MACRO\n WHILE 0\n ENDM\n M", "main.asm:4: error: Unterminated WHILE block (missing ENDW).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("P PROC\nNOP", "main.asm:2: error: Unterminated PROC block (missing ENDP).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("S STRUCT\n x BYTE", "main.asm:2: error: Unterminated STRUCT block (missing ENDS).");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("NOP /* open", "main.asm:1: error: Unterminated block comment");
+    ASSERT_UNTERMINATED_BLOCK_ERROR("INCLUDE \"open_comment.asm\"\nNOP", "open_comment.asm:1: error: Unterminated block comment");
+}
+
 TEST_CASE(MacroEndmWithExtraParams) {
     // ENDM with extra parameters should be recognized as the end of the macro
     // but report an error due to invalid syntax.

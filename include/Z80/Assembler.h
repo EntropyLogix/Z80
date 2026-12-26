@@ -1195,6 +1195,10 @@ protected:
             bool end_reached = false;
             std::vector<ConditionalState> conditional_stack;
             typename Assembler<TMemory>::Source* parser = nullptr;
+            void locate_at_end_of_file() {
+                if (!lines.empty())
+                    source_location = &lines.back();
+            }
         } source;
         struct Repeat {
             struct State {
@@ -1407,6 +1411,10 @@ protected:
                     m_context.source.source_location = nullptr;
                 if (m_context.assembler.m_config.comments.allow_block)
                     m_context.assembler.report_error("Unterminated block comment");
+            }
+            if (in_macro_def) {
+                m_context.source.source_location = &output_source.back();
+                m_context.assembler.report_error("Unterminated macro definition at end of file.");
             }
             open_files.erase(identifier);
             return true;
@@ -2835,6 +2843,8 @@ protected:
             m_context.structures.current_name.clear();
         }
         virtual void on_finalize() override {
+            if (!m_context.source.source_location)
+                m_context.source.locate_at_end_of_file();
             if (m_context.macros.in_expansion)
                 m_context.assembler.report_error("Unterminated macro expansion at end of file.");
             if (m_context.macros.in_definition)
@@ -5988,7 +5998,10 @@ protected:
             while (true) {
                 std::string line;
                 const SourceLine* loc;
-                if (!get_next_line(line, loc)) break;
+                if (!get_next_line(line, loc)) {
+                    ctx.source.locate_at_end_of_file();
+                    ctx.assembler.report_error("Unterminated " + start_directives.front() + " block (missing " + target_directive + ").");
+                }
                 typename Strings::Tokens tokens;
                 tokens.process(line);
                 if (tokens.count() == 0) continue;
