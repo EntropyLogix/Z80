@@ -215,6 +215,89 @@ TEST_CASE(SymbolsAreReleasedWhenAnyPhaseFails) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("START: NOP\nJR START+200", "JR jump target out of range.");
 }
 
+namespace {
+std::string compile_outcome(TestAssembler& assembler, Z80::StandardBus& bus, MockFileProvider& file_provider, const std::string& code, const Z80::Assembler<Z80::StandardBus>::InstructionOptions* options = nullptr) {
+    file_provider.add_source("main.asm", code);
+    std::ostringstream outcome;
+    try {
+        assembler.compile("main.asm", 0x8000, options);
+    } catch (const std::runtime_error& e) {
+        return std::string("error: ") + e.what();
+    }
+    for (const auto& block : assembler.get_blocks()) {
+        outcome << "block " << block.start_address << " " << block.is_code << ":";
+        for (size_t i = 0; i < block.size; ++i)
+            outcome << " " << int(bus.peek(static_cast<uint16_t>(block.start_address + i)));
+        outcome << "\n";
+    }
+    for (const auto& symbol : assembler.get_symbols())
+        outcome << "symbol " << symbol.first << " " << symbol.second.value << " " << symbol.second.label << "\n";
+    for (const auto& line : assembler.get_listing()) {
+        outcome << "listing " << line.address << " " << line.source_line.line_number << ":";
+        for (uint8_t byte : line.bytes)
+            outcome << " " << int(byte);
+        outcome << "\n";
+    }
+    return outcome.str();
+}
+
+void ASSERT_SECOND_COMPILE_MATCHES_NEW_ASSEMBLER(const std::string& first, const std::string& second) {
+    Z80::StandardBus reused_bus;
+    MockFileProvider reused_files;
+    TestAssembler reused(&reused_bus, &reused_files);
+    compile_outcome(reused, reused_bus, reused_files, first);
+    const std::string reused_outcome = compile_outcome(reused, reused_bus, reused_files, second);
+    Z80::StandardBus new_bus;
+    MockFileProvider new_files;
+    TestAssembler fresh(&new_bus, &new_files);
+    const std::string new_outcome = compile_outcome(fresh, new_bus, new_files, second);
+    CHECK_TEST(reused_outcome == new_outcome, "Second compile after:\n" + first + "\n---\nof:\n" + second + "\n---\nreused: " + reused_outcome + "\nnew: " + new_outcome);
+}
+}
+
+TEST_CASE(SecondCompileOnSameAssemblerMatchesNewAssembler) {
+    const std::vector<std::string> programs = {
+        "L1: NOP\nM MACRO\n    REPT 2\n    DB 1/0\n    ENDR\n    ENDM\n    M\n",
+        "L1: NOP\nM MACRO\n    REPT 2\n    DB 1\n    ENDR\n    ENDM\n    M\n",
+        "NOP\n",
+        "/* open\nNOP\n",
+        "INCLUDE \"missing.asm\"\n",
+        "VAL EQU 1\nVAL SET 2\n",
+        "IF 1\nNOP\n",
+        "JP NOWHERE\n",
+        "P1 PROC\nY: NOP\n LD A, 1/0\n ENDP\n",
+        "P1 PROC\nY: NOP\n ENDP\nY: NOP\nJP Y\n",
+        "CNT = 0\n WHILE CNT < 3\nCNT = CNT + 1\n DB CNT\n DB 1/(CNT-2)\n ENDW\n",
+        "CNT = 0\n WHILE CNT < 3\nCNT = CNT + 1\n DB CNT\n ENDW\n",
+        "OPTION PUSH\nOPTION +Z80N\nNOP\nJP NOWHERE\n",
+        "OPTIMIZE PUSH\nOPTIMIZE SIZE\nLD A,0\nJP NOWHERE\n",
+        "SWAPNIB\nLD A,0\n",
+        "St STRUCT\n x BYTE 1\n y BYTE 1/0\nSt ENDS\n",
+        "St STRUCT\n x BYTE 1\nSt ENDS\ninst St\n",
+        "N MACRO\n IF 1\n DB 1/0\n ENDIF\n ENDM\nO MACRO\n N\n ENDM\n O\n",
+        "N MACRO\n IF 1\n DB 2\n ENDIF\n ENDM\nO MACRO\n N\n ENDM\n O\n",
+        "G1: NOP\n.l: DB 1/0\n",
+        ".l: NOP\nJP .l\n",
+        "W = 0\n WHILE W < 2\n REPT 2\n DB W/0\n ENDR\nW = W + 1\n ENDW\n",
+    };
+    for (const auto& first : programs)
+        for (const auto& second : programs)
+            ASSERT_SECOND_COMPILE_MATCHES_NEW_ASSEMBLER(first, second);
+}
+
+TEST_CASE(SecondCompileKeepsCustomDefinitionsAndUsesItsOwnOptions) {
+    Z80::StandardBus bus;
+    MockFileProvider file_provider;
+    TestAssembler assembler(&bus, &file_provider);
+    assembler.public_add_custom_constant("MY_CONST", 123.0);
+    assembler.public_add_custom_directive("FOURTY_TWO", &TestAssembler::fourty_two_handler);
+    Z80::Assembler<Z80::StandardBus>::InstructionOptions z80n;
+    z80n.enable_z80n = true;
+    compile_outcome(assembler, bus, file_provider, "L1: NOP\nM MACRO\n    REPT 2\n    DB 1/0\n    ENDR\n    ENDM\n    M\n");
+    const std::string outcome = compile_outcome(assembler, bus, file_provider, "DB MY_CONST\nFOURTY_TWO\nSWAPNIB\n", &z80n);
+    CHECK_TEST(outcome == "block 32768 0: 123 42\nblock 32770 1: 237 35\nlisting 32768 1: 123\nlisting 32770 3: 237 35\n", "Custom constant, custom directive and options after a failed compile: " + outcome);
+}
+
 TEST_CASE(EqualsAsSetDirective) {
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.directives.constants.assignments_as_set = true;

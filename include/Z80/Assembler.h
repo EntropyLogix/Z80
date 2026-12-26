@@ -595,6 +595,7 @@ public:
     }
     virtual ~Assembler() {}
     virtual bool compile(const std::string& main_file_path, uint16_t start_addr = 0x0000, const InstructionOptions* options = nullptr, const OptimizationOptions* optimizations = nullptr, std::vector<uint8_t>* memory_map = nullptr) {
+        m_context.reset_compilation_state();
         if (options)
             m_context.initial_instruction_options = *options;
         else {
@@ -1083,15 +1084,7 @@ protected:
             };
     };
     struct TypedValue;
-    struct Context {
-        Context(Assembler<TMemory>& assembler) : assembler(assembler) {}
-
-        Context(const Context& other) = delete;
-        Context& operator=(const Context& other) = delete;
-
-        Assembler<TMemory>& assembler;
-        TMemory* memory = nullptr;
-        IFileProvider* source_provider = nullptr;
+    struct CompilationState {
         IPhasePolicy* current_phase = nullptr;
         int phase_index = 0;
         bool forbid_memory_access = false;
@@ -1235,6 +1228,18 @@ protected:
         std::vector<OptimizationOptions> optimization_stack;
         std::map<int32_t, int32_t> jump_targets;
         std::map<int32_t, int32_t> prev_jump_targets;
+    };
+    struct Context : CompilationState {
+        Context(Assembler<TMemory>& assembler) : assembler(assembler) {}
+
+        Context(const Context& other) = delete;
+        Context& operator=(const Context& other) = delete;
+
+        void reset_compilation_state() { static_cast<CompilationState&>(*this) = CompilationState{}; }
+
+        Assembler<TMemory>& assembler;
+        TMemory* memory = nullptr;
+        IFileProvider* source_provider = nullptr;
     };
     class Preprocessor {
     public:
