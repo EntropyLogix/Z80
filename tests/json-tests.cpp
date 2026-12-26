@@ -137,11 +137,11 @@ bool check_final_state(Z80TestProcessor& cpu, const nlohmann::json& test_case, c
     return pass;
 }
 
-void run_test_file(const std::string& test_path) {
+bool run_test_file(const std::string& test_path) {
     std::ifstream f(test_path);
     if (!f) {
         std::cout << "Cannot open test file: " << test_path << std::endl;
-        return;
+        return false;
     }
     nlohmann::json data = nlohmann::json::parse(f);
 
@@ -171,9 +171,22 @@ void run_test_file(const std::string& test_path) {
                 [](unsigned char c){ return std::toupper(c); });
     std::cout << "Test file: " << test_path << " (Opcode: " << opcode_str << "): ";
     std::cout << (all_passed ? GREEN_TEXT + "PASS" : RED_TEXT + "FAIL") << RESET_TEXT << std::endl;
+    return all_passed;
 }
 
-void run_all_tests(const std::string& tests_dir) {
+struct TestTotals {
+    int passed = 0;
+    int failed = 0;
+};
+
+void run_and_count(const std::string& test_path, TestTotals& totals) {
+    if (run_test_file(test_path))
+        ++totals.passed;
+    else
+        ++totals.failed;
+}
+
+void run_all_tests(const std::string& tests_dir, TestTotals& totals) {
     std::vector<std::filesystem::path> test_files;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(tests_dir)) {
         if (std::filesystem::is_regular_file(entry) && entry.path().extension() == ".json") {
@@ -182,7 +195,7 @@ void run_all_tests(const std::string& tests_dir) {
     }
     std::sort(test_files.begin(), test_files.end());
     for (const auto& path : test_files) {
-        run_test_file(path);
+        run_and_count(path, totals);
     }
 }
 
@@ -197,13 +210,19 @@ int main(int argc, char* argv[]) {
             show_details = true;
         }
     }
+    TestTotals totals;
     if (std::filesystem::is_directory(test_path)) {
-        run_all_tests(test_path);
+        run_all_tests(test_path, totals);
     } else if (std::filesystem::is_regular_file(test_path)) {
-        run_test_file(test_path);
+        run_and_count(test_path, totals);
     } else {
         std::cout << "Error: Provided test path is not a valid directory or file: " << test_path << std::endl;
         return 1;
     }
-    return 0;
+    std::cout << "Files: " << totals.passed << " PASS, " << totals.failed << " FAIL" << std::endl;
+    if (totals.passed + totals.failed == 0) {
+        std::cout << RED_TEXT << "Error: no test files found in " << test_path << RESET_TEXT << std::endl;
+        return 1;
+    }
+    return totals.failed == 0 ? 0 : 1;
 }

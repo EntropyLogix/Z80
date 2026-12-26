@@ -3787,6 +3787,7 @@ private:
                 set_flags_modified(false);
                 while (opcode == 0xDD || opcode == 0xFD) {
                     set_index_mode((opcode == 0xDD) ? IndexMode::IX : IndexMode::IY);
+                    set_Q(0);
                     opcode = fetch_next_opcode();
                 }
                 switch (opcode) {

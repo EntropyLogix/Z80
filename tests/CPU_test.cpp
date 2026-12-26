@@ -1288,6 +1288,27 @@ void test_interrupts() {
     check(cpu.get_ticks() == 22, "IRQ IM 1 + LD A,R takes 22 ticks");
 }
 
+uint8_t flags_after_cp_then(std::initializer_list<uint8_t> bytes) {
+    TestCPU cpu;
+    cpu.set_A(0x00);
+    run_one(cpu, 0x100, {0xFE, 0x28});
+    run_one(cpu, 0x102, bytes);
+    return cpu.get_F();
+}
+
+void test_index_prefix_clears_q() {
+    check_eq(flags_after_cp_then({0x37}), 0x81, "SCF after CP takes X/Y from A | (Q ^ F)");
+    check_eq(flags_after_cp_then({0x3F}), 0x90, "CCF after CP takes X/Y from A | (Q ^ F)");
+
+    check_eq(flags_after_cp_then({0xDD, 0x37}), 0xA9, "DD SCF after CP sees Q = 0");
+    check_eq(flags_after_cp_then({0xDD, 0x3F}), 0xB8, "DD CCF after CP sees Q = 0");
+    check_eq(flags_after_cp_then({0xFD, 0x37}), 0xA9, "FD SCF after CP sees Q = 0");
+    check_eq(flags_after_cp_then({0xFD, 0x3F}), 0xB8, "FD CCF after CP sees Q = 0");
+
+    check_eq(flags_after_cp_then({0xDD, 0xFD, 0x37}), 0xA9, "DD FD SCF after CP sees Q = 0");
+    check_eq(flags_after_cp_then({0xFD, 0xDD, 0xDD, 0x3F}), 0xB8, "FD DD DD CCF after CP sees Q = 0");
+}
+
 void test_state_save_restore() {
     TestCPU cpu;
     cpu.reset();
@@ -1365,6 +1386,7 @@ int main() {
     test_z80n_block_copies();
     test_z80n_disabled();
     test_interrupts();
+    test_index_prefix_clears_q();
     test_state_save_restore();
     test_accessors_and_copy();
     test_auxiliary_classes();
