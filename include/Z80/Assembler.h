@@ -234,8 +234,8 @@
 //   ELSE      | ELSE                    | Executes code if the IF condition was false.
 //   ENDIF     | ENDIF                   | Ends a conditional block.
 //   IFEXIST   | IFEXIST <filename>      | Executes code if the specified file exists.
-//   IFDEF     | IFDEF <symbol>          | Executes code if the symbol is defined.
-//   IFNDEF    | IFNDEF <symbol>         | Executes code if the symbol is not defined.
+//   IFDEF     | IFDEF <symbol>          | Executes code if the symbol is defined above in the same pass or by DEFINE.
+//   IFNDEF    | IFNDEF <symbol>         | Executes code if the symbol is not defined above in the same pass nor by DEFINE.
 //   IFNB      | IFNB <argument>         | Executes code if a macro argument is not blank.
 //   IFIDN     | IFIDN <arg1>, <arg2>    | Executes code if the two text arguments are identical.
 //
@@ -3138,11 +3138,7 @@ protected:
         virtual void on_jump_out_of_range(const std::string& mnemonic, int16_t offset) override {}
         virtual void on_ifdef_directive(const std::string& symbol) override {
             bool parent_active = this->m_context.source.parser->is_in_active_block();
-            bool is_defined_in_symbols = false;
-            int64_t dummy;
-            is_defined_in_symbols = on_symbol_resolve(symbol, dummy);
-            bool is_defined_in_defines = m_context.defines.map.count(symbol) > 0;
-            bool condition_result = parent_active && (is_defined_in_symbols || is_defined_in_defines);
+            bool condition_result = parent_active && is_defined_above_in_current_pass(symbol);
             m_context.source.control_stack.push_back(Context::Source::ControlType::CONDITIONAL);
             m_context.source.conditional_stack.push_back({condition_result, false});
         }
@@ -3155,11 +3151,7 @@ protected:
         }
         virtual void on_ifndef_directive(const std::string& symbol) override {
             bool parent_active = this->m_context.source.parser->is_in_active_block();
-            bool is_defined_in_symbols = false;
-            int64_t dummy;
-            is_defined_in_symbols = on_symbol_resolve(symbol, dummy);
-            bool is_defined_in_defines = m_context.defines.map.count(symbol) > 0;
-            bool condition_result = parent_active && !is_defined_in_symbols && !is_defined_in_defines;
+            bool condition_result = parent_active && !is_defined_above_in_current_pass(symbol);
             m_context.source.control_stack.push_back(Context::Source::ControlType::CONDITIONAL);
             m_context.source.conditional_stack.push_back({condition_result, false});
         }
@@ -3736,6 +3728,18 @@ protected:
                 if (symbol)
                     symbol->index = -1;
             }
+        }
+        bool is_defined_above_in_current_pass(const std::string& symbol) {
+            if (m_context.defines.map.count(symbol))
+                return true;
+            int64_t special_value;
+            if (resolve_special_symbol(symbol, special_value))
+                return true;
+            auto it = m_context.symbols.map.find(this->get_absolute_symbol_name(symbol));
+            if (it == m_context.symbols.map.end() || !it->second)
+                return false;
+            it->second->used = true;
+            return it->second->index != -1;
         }
         static int symbol_value_index(const typename Context::Symbols::Symbol* symbol) {
             if (symbol->index == -1)

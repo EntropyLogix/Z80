@@ -829,12 +829,8 @@ TEST_CASE(PhaseVariable) {
     // The value should be 2 in the final (code generation) phase.
     ASSERT_CODE("DB $PHASE", {2});
 
-    // Test 2: Use $PHASE in a conditional directive
-    // This requires at least two passes.
-    // Pass 1: MY_VAL is not defined, IF is false.
-    // Pass 2: MY_VAL is defined, IF is true, code is generated. $PHASE is 2.
     ASSERT_CODE(R"(
-        IFDEF MY_VAL
+        IF MY_VAL
             DB $PHASE
         ENDIF
         MY_VAL EQU 1
@@ -1436,6 +1432,55 @@ TEST_CASE(InactiveBranchConstantsKeepLastValue) {
         "    ENDIF\n"
         "    DB K1\n"
         "DEBUG EQU 1\n", {0x07});
+}
+
+TEST_CASE(IfdefAndIfndefSeeOnlySymbolsDefinedAboveInSamePass) {
+    auto guard = compile_order_program(
+        "    ORG 0x8000\n"
+        "    IFNDEF LIB\n"
+        "LIB EQU 1\n"
+        "SUB1: DB 7\n"
+        "    ENDIF\n"
+        "    DB 2\n"
+        "    DW SUB1\n");
+    CHECK_TEST(guard.success, "IFNDEF guard program compiles");
+    CHECK_TEST(guard.bytes == std::vector<uint8_t>({0x07, 0x02, 0x00, 0x80}), "IFNDEF guard keeps guarded code: 07 02 00 80");
+    CHECK_TEST(has_order_symbol(guard, "SUB1", 0x8000, true), "SUB1 is at 8000");
+
+    ASSERT_CODE("ABOVE EQU 1\nIFDEF ABOVE\nDB 1\nELSE\nDB 2\nENDIF", {0x01});
+    ASSERT_CODE("ABOVE EQU 1\nIFNDEF ABOVE\nDB 1\nELSE\nDB 2\nENDIF", {0x02});
+    ASSERT_CODE("ABOVE: NOP\nIFDEF ABOVE\nDB 1\nELSE\nDB 2\nENDIF", {0x00, 0x01});
+
+    ASSERT_CODE("IFDEF LATER\nDB 1\nELSE\nDB 2\nENDIF\nLATER EQU 1", {0x02});
+    ASSERT_CODE("IFNDEF LATER\nDB 1\nELSE\nDB 2\nENDIF\nLATER EQU 1", {0x01});
+    ASSERT_CODE("IFDEF LATER\nDB 1\nELSE\nDB 2\nENDIF\nLATER: NOP", {0x02, 0x00});
+
+    ASSERT_CODE("IF 0\nHIDDEN EQU 1\nENDIF\nIFDEF HIDDEN\nDB 1\nELSE\nDB 2\nENDIF", {0x02});
+    ASSERT_CODE("IF 0\nHIDDEN EQU 1\nENDIF\nIFNDEF HIDDEN\nDB 1\nELSE\nDB 2\nENDIF", {0x01});
+    ASSERT_CODE("ABOVE EQU 1\nIF 0\nIFDEF ABOVE\nDB 1\nENDIF\nENDIF\nDB 9", {0x09});
+    ASSERT_CODE("IF 0\nIFNDEF MISSING\nDB 1\nENDIF\nENDIF\nDB 9", {0x09});
+
+    ASSERT_CODE("IFNDEF X\nX EQU 1\nENDIF\nDB X", {0x01});
+    ASSERT_CODE("X EQU 5\nIFNDEF X\nX EQU 1\nENDIF\nDB X", {0x05});
+
+    const std::string library =
+        "    IFNDEF LIB_INC\n"
+        "LIB_INC EQU 1\n"
+        "Point STRUCT\n"
+        "    x BYTE 1\n"
+        "    y WORD 2\n"
+        "Point ENDS\n"
+        "    ENDIF\n";
+    auto included = compile_order_program(
+        "    ORG 0x8000\n"
+        "    INCLUDE \"lib.asm\"\n"
+        "p Point\n"
+        "    DB Point.y\n",
+        Z80::Assembler<Z80::StandardBus>::Config(),
+        {{"lib.asm", std::vector<uint8_t>(library.begin(), library.end())}});
+    CHECK_TEST(included.success, "guarded include with STRUCT compiles: " + included.error);
+    CHECK_TEST(included.bytes == std::vector<uint8_t>({0x01, 0x02, 0x00, 0x01}), "guarded include with STRUCT keeps the structure");
+    CHECK_TEST(has_order_symbol(included, "p.y", 0x8001, true), "instance field p.y is at 8001");
 }
 
 TEST_CASE(SymbolInfoKeepsTypedValuesAndSourceCompatibility) {
