@@ -207,6 +207,14 @@ TEST_CASE(SETDirective) {
     ASSERT_COMPILE_FAILS_WITH_MESSAGE("VAL SET 1\nVAL EQU 2", "Duplicate symbol definition: VAL");
 }
 
+// B53 regression: symbols defined before the error leaked; only LeakSanitizer shows it.
+TEST_CASE(SymbolsAreReleasedWhenAnyPhaseFails) {
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("START EQU 1\nVAL EQU 1\nVAL SET 2", "Cannot redefine constant symbol: VAL");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("START EQU 1\nLD A, START\nIF 1", "Unterminated conditional compilation block (missing ENDIF).");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("START EQU 1\nLD A, START\nJP NOWHERE", "Invalid expression or unknown operand: 'NOWHERE'");
+    ASSERT_COMPILE_FAILS_WITH_MESSAGE("START: NOP\nJR START+200", "JR jump target out of range.");
+}
+
 TEST_CASE(EqualsAsSetDirective) {
     Z80::Assembler<Z80::StandardBus>::Config config;
     config.directives.constants.assignments_as_set = true;

@@ -1113,7 +1113,7 @@ protected:
                 std::string full_name;
                 std::set<std::string> local_symbols;
             };
-            std::map<std::string, Symbol*> map;
+            std::map<std::string, Symbol> map;
             std::string last_global_label;
             std::vector<Scope> scope_stack;
         } symbols;
@@ -2915,14 +2915,12 @@ protected:
             std::string actual_symbol_name = this->get_absolute_symbol_name(symbol);
             auto it = this->m_context.symbols.map.find(actual_symbol_name);
             if (it != this->m_context.symbols.map.end()) {
-                typename Context::Symbols::Symbol* symbol_info = it->second;
-                if (symbol_info) {
-                    symbol_info->used = true;
-                    int index = symbol_value_index(symbol_info);
-                    const auto& value = symbol_info->value[index];
-                    out_value = to_expressions_value(value);
-                    resolved = !symbol_info->undefined[index];
-                }
+                typename Context::Symbols::Symbol& symbol_info = it->second;
+                symbol_info.used = true;
+                int index = symbol_value_index(symbol_info);
+                const auto& value = symbol_info.value[index];
+                out_value = to_expressions_value(value);
+                resolved = !symbol_info.undefined[index];
             }
             if (!resolved)
                 this->check_macro_param_hint(symbol);
@@ -3717,18 +3715,11 @@ protected:
             }
         }
         void clear_symbols() {
-            for (auto& symbol_pair : this->m_context.symbols.map) {
-                delete symbol_pair.second;
-                symbol_pair.second = nullptr;
-            }
             this->m_context.symbols.map.clear();
         }
         void reset_symbols_index() {
-            for (auto& symbol_pair : this->m_context.symbols.map) {
-                typename Context::Symbols::Symbol* symbol = symbol_pair.second;
-                if (symbol)
-                    symbol->index = -1;
-            }
+            for (auto& symbol_pair : this->m_context.symbols.map)
+                symbol_pair.second.index = -1;
         }
         virtual bool is_defined_above_in_current_pass(const std::string& symbol) override {
             if (m_context.defines.map.count(symbol))
@@ -3737,15 +3728,15 @@ protected:
             if (resolve_special_symbol(symbol, special_value))
                 return true;
             auto it = m_context.symbols.map.find(this->get_absolute_symbol_name(symbol));
-            if (it == m_context.symbols.map.end() || !it->second)
+            if (it == m_context.symbols.map.end())
                 return false;
-            it->second->used = true;
-            return it->second->index != -1;
+            it->second.used = true;
+            return it->second.index != -1;
         }
-        static int symbol_value_index(const typename Context::Symbols::Symbol* symbol) {
-            if (symbol->index == -1)
-                return static_cast<int>(symbol->value.size()) - 1;
-            return symbol->index;
+        static int symbol_value_index(const typename Context::Symbols::Symbol& symbol) {
+            if (symbol.index == -1)
+                return static_cast<int>(symbol.value.size()) - 1;
+            return symbol.index;
         }
         std::string get_absolute_symbol_name(const std::string& name) {
             for (auto it = m_context.symbols.scope_stack.rbegin(); it != m_context.symbols.scope_stack.rend(); ++it) {
@@ -3895,24 +3886,22 @@ protected:
                 if (m_symbols_stable) {
                     this->m_context.results.symbols_table.clear();
                     for (const auto& symbol_pair : this->m_context.symbols.map) {
-                        typename Context::Symbols::Symbol* symbol = symbol_pair.second;
-                        if (symbol) {
-                            int index = this->symbol_value_index(symbol);
-                            if (!symbol->undefined[index]) {
-                                const auto& value = symbol->value[index];
-                                typename SymbolInfo::ExtraValue extra;
-                                int64_t integer_value = 0;
-                                if (value.isText) {
-                                    if (value.text.size() == 1)
-                                        integer_value = static_cast<unsigned char>(value.text[0]);
-                                    extra = value.text;
-                                } else if (value.value.isFloat()) {
-                                    integer_value = value.value.asInt();
-                                    extra = value.value.asDouble();
-                                } else
-                                    integer_value = value.value.asInt();
-                                this->m_context.results.symbols_table[symbol_pair.first] = {symbol_pair.first, integer_value, symbol->label, std::move(extra)};
-                            }
+                        const typename Context::Symbols::Symbol& symbol = symbol_pair.second;
+                        int index = this->symbol_value_index(symbol);
+                        if (!symbol.undefined[index]) {
+                            const auto& value = symbol.value[index];
+                            typename SymbolInfo::ExtraValue extra;
+                            int64_t integer_value = 0;
+                            if (value.isText) {
+                                if (value.text.size() == 1)
+                                    integer_value = static_cast<unsigned char>(value.text[0]);
+                                extra = value.text;
+                            } else if (value.value.isFloat()) {
+                                integer_value = value.value.asInt();
+                                extra = value.value.asDouble();
+                            } else
+                                integer_value = value.value.asInt();
+                            this->m_context.results.symbols_table[symbol_pair.first] = {symbol_pair.first, integer_value, symbol.label, std::move(extra)};
                         }
                     }
                     return true;
@@ -3935,13 +3924,10 @@ protected:
                     error_msg += " Undefined symbol(s): ";
                     bool first = true;
                     for (const auto& symbol_pair : this->m_context.symbols.map) {
-                        typename Context::Symbols::Symbol* symbol = symbol_pair.second;
-                        if (symbol) {
-                            int index = this->symbol_value_index(symbol);
-                            if (symbol->undefined[index]) {
-                                error_msg += (first ? "" : ", ") + symbol_pair.first;
-                                first = false;
-                            }
+                        const typename Context::Symbols::Symbol& symbol = symbol_pair.second;
+                        if (symbol.undefined[this->symbol_value_index(symbol)]) {
+                            error_msg += (first ? "" : ", ") + symbol_pair.first;
+                            first = false;
                         }
                     }
                     error_msg += ". This may be due to circular dependencies or not enough passes.";
@@ -4040,12 +4026,10 @@ protected:
         bool all_used_symbols_defined() const {
             bool all_used_defined = true;
             for (const auto& symbol_pair : this->m_context.symbols.map) {
-                typename Context::Symbols::Symbol* symbol = symbol_pair.second;
-                if (symbol) {
-                    if (symbol->used && symbol->undefined[this->symbol_value_index(symbol)]) {
-                        all_used_defined = false;
-                        break;
-                    }
+                const typename Context::Symbols::Symbol& symbol = symbol_pair.second;
+                if (symbol.used && symbol.undefined[this->symbol_value_index(symbol)]) {
+                    all_used_defined = false;
+                    break;
                 }
             }
             return all_used_defined;
@@ -4054,30 +4038,27 @@ protected:
             std::string actual_name = this->get_absolute_symbol_name(name);
             auto it = this->m_context.symbols.map.find(actual_name);
             if (it == this->m_context.symbols.map.end()) {
-                typename Context::Symbols::Symbol* new_symbol = new typename Context::Symbols::Symbol{redefinable, 0, {value}, {undefined}, false, label};
-                this->m_context.symbols.map[actual_name] = new_symbol;
+                this->m_context.symbols.map.emplace(actual_name, typename Context::Symbols::Symbol{redefinable, 0, {value}, {undefined}, false, label});
                 m_symbols_stable = false;
             } else {
-                typename Context::Symbols::Symbol *symbol = it->second;
-                if (symbol) {
-                    if (!symbol->redefinable && redefinable)
-                        this->m_context.assembler.report_error("Cannot redefine constant symbol: " + actual_name);
-                    int& index = symbol->index;
-                    index++;
-                    if (index >= symbol->value.size()) {
-                        if (!redefinable)
-                            this->m_context.assembler.report_error("Duplicate symbol definition: " + actual_name);
-                        symbol->value.push_back(value);
-                        symbol->undefined.push_back(undefined);
-                        m_symbols_stable = false;
-                        return;
-                    }
-                    int current_index = this->symbol_value_index(symbol);
-                    if (symbol->value[current_index] != value || symbol->undefined[current_index] != undefined) {
-                        symbol->value[current_index] = value;
-                        symbol->undefined[current_index] = undefined;
-                        m_symbols_stable = false;
-                    }
+                typename Context::Symbols::Symbol& symbol = it->second;
+                if (!symbol.redefinable && redefinable)
+                    this->m_context.assembler.report_error("Cannot redefine constant symbol: " + actual_name);
+                int& index = symbol.index;
+                index++;
+                if (index >= symbol.value.size()) {
+                    if (!redefinable)
+                        this->m_context.assembler.report_error("Duplicate symbol definition: " + actual_name);
+                    symbol.value.push_back(value);
+                    symbol.undefined.push_back(undefined);
+                    m_symbols_stable = false;
+                    return;
+                }
+                int current_index = this->symbol_value_index(symbol);
+                if (symbol.value[current_index] != value || symbol.undefined[current_index] != undefined) {
+                    symbol.value[current_index] = value;
+                    symbol.undefined[current_index] = undefined;
+                    m_symbols_stable = false;
                 }
             }
         }
@@ -4236,11 +4217,8 @@ protected:
         void update_symbol_index(const std::string& label) {
             std::string actual_name = this->get_absolute_symbol_name(label);
             auto it = this->m_context.symbols.map.find(actual_name);
-            if (it != this->m_context.symbols.map.end()) {
-                typename Context::Symbols::Symbol *symbol = it->second;
-                if (symbol)
-                    symbol->index++;
-            }
+            if (it != this->m_context.symbols.map.end())
+                it->second.index++;
         };
         std::vector<BlockInfo> m_blocks;
         uint16_t m_line_start_address = 0;
