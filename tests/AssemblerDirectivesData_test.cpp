@@ -267,19 +267,69 @@ TEST_CASE(IncludeDirective_Nested) {
     tests_passed++;
 }
 
-TEST_CASE(IncludeDirective_CircularDependency) {
+struct IncludeCompileResult {
+    bool success = false;
+    std::string error;
+    std::vector<uint8_t> bytes;
+};
+
+static IncludeCompileResult compile_with_sources(const std::map<std::string, std::string>& sources, const std::string& main_file) {
     MockFileProvider file_provider;
-    file_provider.add_source("a.asm", "INCLUDE \"b.asm\"");
-    file_provider.add_source("b.asm", "INCLUDE \"a.asm\"");
+    for (const auto& source : sources)
+        file_provider.add_source(source.first, source.second);
     Z80::StandardBus bus;
     Z80::Assembler<Z80::StandardBus> assembler(&bus, &file_provider);
+    IncludeCompileResult result;
     try {
-        assembler.compile("a.asm");
-        tests_failed++;
-        std::cerr << "Assertion failed: Circular dependency did not throw an exception.\n";
-    } catch (const std::runtime_error&) {
-        tests_passed++;
+        assembler.compile(main_file, 0x0000);
+        result.success = true;
+    } catch (const std::runtime_error& e) {
+        result.error = e.what();
+        return result;
     }
+    for (const auto& block : assembler.get_blocks())
+        for (size_t i = 0; i < block.size; ++i)
+            result.bytes.push_back(bus.peek(static_cast<uint16_t>(block.start_address + i)));
+    return result;
+}
+
+static const char* const guarded_library = "IFNDEF LIB\nLIB EQU 1\nDB 0x11\nENDIF\n";
+
+TEST_CASE(IncludeDirective_CircularDependency) {
+    auto through_other_file = compile_with_sources({{"a.asm", "INCLUDE \"b.asm\""}, {"b.asm", "INCLUDE \"a.asm\""}}, "a.asm");
+    CHECK_TEST(!through_other_file.success && through_other_file.error.find("Circular or duplicate include detected: a.asm") != std::string::npos, "file including itself through another file is a circular include");
+    auto directly = compile_with_sources({{"a.asm", "NOP\nINCLUDE \"a.asm\""}}, "a.asm");
+    CHECK_TEST(!directly.success && directly.error.find("Circular or duplicate include detected: a.asm") != std::string::npos, "file including itself directly is a circular include");
+    auto closed_then_loop = compile_with_sources({{"main.asm", "INCLUDE \"lib.inc\"\nINCLUDE \"loop.asm\""}, {"lib.inc", guarded_library}, {"loop.asm", "INCLUDE \"lib.inc\"\nINCLUDE \"loop.asm\""}}, "main.asm");
+    CHECK_TEST(!closed_then_loop.success && closed_then_loop.error.find("Circular or duplicate include detected: loop.asm") != std::string::npos, "loop is detected after a closed file was included again");
+}
+
+TEST_CASE(IncludeDirective_SameFileTwice) {
+    auto guarded_directly = compile_with_sources({{"main.asm", "INCLUDE \"lib.inc\"\nINCLUDE \"lib.inc\"\nDB 0x22"}, {"lib.inc", guarded_library}}, "main.asm");
+    CHECK_TEST(guarded_directly.success && guarded_directly.bytes == std::vector<uint8_t>{0x11, 0x22}, "guarded file included twice directly gives its code once");
+    auto guarded_through_other_file = compile_with_sources({{"main.asm", "INCLUDE \"lib.inc\"\nINCLUDE \"other.asm\"\nDB 0x22"}, {"other.asm", "INCLUDE \"lib.inc\"\nDB 0x33"}, {"lib.inc", guarded_library}}, "main.asm");
+    CHECK_TEST(guarded_through_other_file.success && guarded_through_other_file.bytes == std::vector<uint8_t>{0x11, 0x33, 0x22}, "guarded file included directly and through another file gives its code once");
+    auto unguarded = compile_with_sources({{"main.asm", "INCLUDE \"data.inc\"\nINCLUDE \"data.inc\""}, {"data.inc", "DB 0x44\n"}}, "main.asm");
+    CHECK_TEST(unguarded.success && unguarded.bytes == std::vector<uint8_t>{0x44, 0x44}, "file without a guard included twice gives its code twice");
+}
+
+TEST_CASE(IncludeDirective_GuardedMacroAndStructureTwice) {
+    const std::string library =
+        "IFNDEF LIB\n"
+        "LIB EQU 1\n"
+        "PUT MACRO value\n"
+        "DB {value}\n"
+        "ENDM\n"
+        "Pt STRUCT\n"
+        "x BYTE 0x07\n"
+        "Pt ENDS\n"
+        "ENDIF\n";
+    auto result = compile_with_sources({
+        {"main.asm", "INCLUDE \"lib.inc\"\nINCLUDE \"other.asm\"\nINCLUDE \"lib.inc\"\nPUT 0x22\npoint Pt"},
+        {"other.asm", "INCLUDE \"lib.inc\"\nPUT 0x33"},
+        {"lib.inc", library}}, "main.asm");
+    CHECK_TEST(result.success, "guarded file with MACRO and STRUCT included three times compiles: " + result.error);
+    CHECK_TEST(result.bytes == std::vector<uint8_t>{0x33, 0x22, 0x07}, "guarded MACRO and STRUCT are defined once and usable");
 }
 
 TEST_CASE(IncbinDirective) {

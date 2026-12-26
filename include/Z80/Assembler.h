@@ -1240,8 +1240,8 @@ protected:
     public:
         Preprocessor(Context& context) : m_context(context) {}
         bool process(const std::string& main_file_path, std::vector<SourceLine>& output_source) {
-            std::set<std::string> included_files;
-            return process_file(main_file_path, output_source, included_files, 0);
+            std::set<std::string> open_files;
+            return process_file(main_file_path, output_source, open_files, 0);
         }
     private:
         std::string remove_comments(const std::string& line, bool& in_block_comment) { 
@@ -1293,14 +1293,14 @@ protected:
             }
             return processed_line;
         }
-        bool process_file(const std::string& identifier, std::vector<SourceLine>& output_source, std::set<std::string>& included_files, size_t include_line) {
-            if (included_files.count(identifier))
+        bool process_file(const std::string& identifier, std::vector<SourceLine>& output_source, std::set<std::string>& open_files, size_t include_line) {
+            if (open_files.count(identifier))
                 m_context.assembler.report_error("Circular or duplicate include detected: " + identifier);
-            included_files.insert(identifier);
 
             std::vector<uint8_t> source_data;
             if (!m_context.source_provider->read_file(identifier, source_data))
                 return false;
+            open_files.insert(identifier);
 
             std::string source_content(source_data.begin(), source_data.end());
             std::stringstream source_stream(source_content);
@@ -1384,7 +1384,7 @@ protected:
                             if (filename_token.original().length() > 1 && filename_token.original().front() == '"' && filename_token.original().back() == '"') {
                                 output_source.push_back({identifier, line_number, line, original_line});
                                 std::string include_filename = filename_token.original().substr(1, filename_token.original().length() - 2);
-                                process_file(include_filename, output_source, included_files, line_number);
+                                process_file(include_filename, output_source, open_files, line_number);
                             } else
                                 m_context.assembler.report_error("Malformed INCLUDE directive: filename must be quoted.");
                         } else {
@@ -1403,6 +1403,7 @@ protected:
                 if (m_context.assembler.m_config.comments.allow_block)
                     m_context.assembler.report_error("Unterminated block comment");
             }
+            open_files.erase(identifier);
             return true;
         }
         Context& m_context;
