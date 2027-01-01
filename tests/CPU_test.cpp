@@ -82,6 +82,36 @@ public:
 
 using TestCPU = Z80::CPU<TestBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
 
+struct NextRegWrite {
+    uint8_t reg;
+    uint8_t value;
+};
+
+template <bool Direct>
+class NextRegBus : public TestBus {
+public:
+    static constexpr bool direct_next_reg_write = Direct;
+    std::vector<NextRegWrite> direct_writes;
+
+    void next_reg_write(uint8_t reg, uint8_t value) {
+        direct_writes.push_back({reg, value});
+        next_regs[reg] = value;
+    }
+};
+
+class NextRegMethodOnlyBus : public TestBus {
+public:
+    std::vector<NextRegWrite> direct_writes;
+
+    void next_reg_write(uint8_t reg, uint8_t value) {
+        direct_writes.push_back({reg, value});
+    }
+};
+
+using DirectNextRegCPU = Z80::CPU<NextRegBus<true>, Z80::StandardEvents, Z80::StandardDebugger, true>;
+using DisabledDirectNextRegCPU = Z80::CPU<NextRegBus<false>, Z80::StandardEvents, Z80::StandardDebugger, true>;
+using MethodOnlyNextRegCPU = Z80::CPU<NextRegMethodOnlyBus, Z80::StandardEvents, Z80::StandardDebugger, true>;
+
 int tests_passed = 0;
 int tests_failed = 0;
 
@@ -499,6 +529,89 @@ void test_z80n_nextreg_paths() {
         check_f(cpu, 0xA5, "NEXTREG r,A adapter preserves F");
         check_eq(cpu.get_PC(), 0x103u, "NEXTREG r,A adapter PC");
     }
+}
+
+void test_z80n_nextreg_direct_write() {
+    {
+        DirectNextRegCPU cpu;
+        cpu.get_bus()->out(0x243B, 0x07);
+        cpu.get_bus()->clear_logs();
+        cpu.set_F(0xA5);
+        cpu.set_A(0x99);
+        int t = run_one(cpu, 0x100, {0xED, 0x91, 0x10, 0x55});
+        check_eq(t, 20, "NEXTREG r,n direct ticks");
+        check_eq(cpu.get_bus()->io_writes.size(), 0u, "NEXTREG r,n direct makes no port writes");
+        check_eq(cpu.get_bus()->io_reads.size(), 0u, "NEXTREG r,n direct makes no port reads");
+        check_eq(cpu.get_bus()->direct_writes.size(), 1u, "NEXTREG r,n direct write count");
+        if (cpu.get_bus()->direct_writes.size() == 1) {
+            check_eq(cpu.get_bus()->direct_writes[0].reg, 0x10, "NEXTREG r,n direct register");
+            check_eq(cpu.get_bus()->direct_writes[0].value, 0x55, "NEXTREG r,n direct value");
+        }
+        check_eq(cpu.get_bus()->next_reg_select, 0x07, "NEXTREG r,n direct keeps selector");
+        check_f(cpu, 0xA5, "NEXTREG r,n direct preserves F");
+        check_eq(cpu.get_PC(), 0x104u, "NEXTREG r,n direct PC");
+    }
+    {
+        DirectNextRegCPU cpu;
+        cpu.get_bus()->out(0x243B, 0x07);
+        cpu.get_bus()->clear_logs();
+        cpu.set_F(0xA5);
+        cpu.set_A(0xAA);
+        int t = run_one(cpu, 0x100, {0xED, 0x92, 0x20});
+        check_eq(t, 17, "NEXTREG r,A direct ticks");
+        check_eq(cpu.get_bus()->io_writes.size(), 0u, "NEXTREG r,A direct makes no port writes");
+        check_eq(cpu.get_bus()->io_reads.size(), 0u, "NEXTREG r,A direct makes no port reads");
+        check_eq(cpu.get_bus()->direct_writes.size(), 1u, "NEXTREG r,A direct write count");
+        if (cpu.get_bus()->direct_writes.size() == 1) {
+            check_eq(cpu.get_bus()->direct_writes[0].reg, 0x20, "NEXTREG r,A direct register");
+            check_eq(cpu.get_bus()->direct_writes[0].value, 0xAA, "NEXTREG r,A direct value");
+        }
+        check_eq(cpu.get_bus()->next_reg_select, 0x07, "NEXTREG r,A direct keeps selector");
+        check_f(cpu, 0xA5, "NEXTREG r,A direct preserves F");
+        check_eq(cpu.get_PC(), 0x103u, "NEXTREG r,A direct PC");
+    }
+}
+
+template <typename Cpu>
+void check_nextreg_uses_ports(const std::string& bus_name) {
+    {
+        Cpu cpu;
+        cpu.get_bus()->out(0x243B, 0x07);
+        cpu.get_bus()->clear_logs();
+        int t = run_one(cpu, 0x100, {0xED, 0x91, 0x10, 0x55});
+        check_eq(t, 20, "NEXTREG r,n " + bus_name + " ticks");
+        check_eq(cpu.get_bus()->direct_writes.size(), 0u, "NEXTREG r,n " + bus_name + " skips direct write");
+        check_eq(cpu.get_bus()->io_writes.size(), 2u, "NEXTREG r,n " + bus_name + " port write count");
+        if (cpu.get_bus()->io_writes.size() == 2) {
+            check_eq(cpu.get_bus()->io_writes[0].port, 0x243B, "NEXTREG r,n " + bus_name + " select port");
+            check_eq(cpu.get_bus()->io_writes[0].value, 0x10, "NEXTREG r,n " + bus_name + " select value");
+            check_eq(cpu.get_bus()->io_writes[1].port, 0x253B, "NEXTREG r,n " + bus_name + " data port");
+            check_eq(cpu.get_bus()->io_writes[1].value, 0x55, "NEXTREG r,n " + bus_name + " data value");
+        }
+        check_eq(cpu.get_bus()->next_reg_select, 0x10, "NEXTREG r,n " + bus_name + " selector updates");
+    }
+    {
+        Cpu cpu;
+        cpu.get_bus()->out(0x243B, 0x07);
+        cpu.get_bus()->clear_logs();
+        cpu.set_A(0xAA);
+        int t = run_one(cpu, 0x100, {0xED, 0x92, 0x20});
+        check_eq(t, 17, "NEXTREG r,A " + bus_name + " ticks");
+        check_eq(cpu.get_bus()->direct_writes.size(), 0u, "NEXTREG r,A " + bus_name + " skips direct write");
+        check_eq(cpu.get_bus()->io_writes.size(), 2u, "NEXTREG r,A " + bus_name + " port write count");
+        if (cpu.get_bus()->io_writes.size() == 2) {
+            check_eq(cpu.get_bus()->io_writes[0].port, 0x243B, "NEXTREG r,A " + bus_name + " select port");
+            check_eq(cpu.get_bus()->io_writes[0].value, 0x20, "NEXTREG r,A " + bus_name + " select value");
+            check_eq(cpu.get_bus()->io_writes[1].port, 0x253B, "NEXTREG r,A " + bus_name + " data port");
+            check_eq(cpu.get_bus()->io_writes[1].value, 0xAA, "NEXTREG r,A " + bus_name + " data value");
+        }
+        check_eq(cpu.get_bus()->next_reg_select, 0x20, "NEXTREG r,A " + bus_name + " selector updates");
+    }
+}
+
+void test_z80n_nextreg_direct_write_needs_option() {
+    check_nextreg_uses_ports<DisabledDirectNextRegCPU>("option off");
+    check_nextreg_uses_ports<MethodOnlyNextRegCPU>("method without option");
 }
 
 void test_z80n_ldws() {
@@ -1379,6 +1492,8 @@ int main() {
     test_z80n_test_flags();
     test_z80n_add_flags();
     test_z80n_nextreg_paths();
+    test_z80n_nextreg_direct_write();
+    test_z80n_nextreg_direct_write_needs_option();
     test_z80n_ldws();
     test_z80n_pixel_instructions();
     test_z80n_jp_c();

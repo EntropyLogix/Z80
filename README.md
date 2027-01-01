@@ -183,7 +183,17 @@ enum class BusCycle : uint8_t {
 
 **Next-Register Writes (`Z80N`):**
 
-When `Z80N` is enabled, `NEXTREG r,n` and `NEXTREG r,A` write through the compatibility adapter: `out(0x243B, reg)` followed by `out(0x253B, value)` (or `A` for `NEXTREG r,A`), which updates the `$243B` selector as before. These instructions take 20 T-states (`NEXTREG r,n`) or 17 T-states (`NEXTREG r,A`) and preserve the flags; the timing already includes the instruction cycles and does not add extra OUT-cycle ticks. The adapter is a deliberate compatibility deviation from the Next hardware, where `NEXTREG` writes the selected register directly and the selector is changed only through `$243B`.
+When `Z80N` is enabled, `NEXTREG r,n` and `NEXTREG r,A` write through the compatibility adapter: `out(0x243B, reg)` followed by `out(0x253B, value)` (or `A` for `NEXTREG r,A`), which updates the `$243B` selector as before. These instructions take 20 T-states (`NEXTREG r,n`) or 17 T-states (`NEXTREG r,A`) and preserve the flags; the timing already includes the instruction cycles and does not add extra OUT-cycle ticks. On the Next hardware, `NEXTREG` writes the register directly and the selector is changed only through `$243B`. A bus opts into that behaviour explicitly, at compile time:
+
+```cpp
+class NextBus : public Z80::StandardBus {
+public:
+    static constexpr bool direct_next_reg_write = true;
+    void next_reg_write(uint8_t reg, uint8_t value);
+};
+```
+
+With `direct_next_reg_write` set to `true`, `NEXTREG r,n` and `NEXTREG r,A` call `next_reg_write(reg, value)` instead of the two `out` calls: no port writes, no change of the `$243B` selector, and the same 20 / 17 T-states. A bus without the constant, or with it set to `false`, keeps the adapter, even if it has a `next_reg_write` method.
 
 **HALT and Interrupt Cycle Behavior:**
 
